@@ -29,7 +29,6 @@ int cced25519_verify(const ccdigest_info *, size_t, const void *, const uint8_t[
 #include <PCIDriverKit/IOPCIDevice.h>
 #include <PCIDriverKit/IOPCIFamilyDefinitions.h>
 
-#include <extgpu/extgpu.h>
 #include <extgpu/extgpu_driver_abi.h>
 #include <extgpu/private_mmio_window.h>
 #include <extgpu/private_mmio_ring.h>

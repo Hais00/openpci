@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
- * Driver/SDK wire payload. No PCI or DMA memory is shared with the client.
+ * DEXT/user client wire payload. No PCI or DMA memory is shared with the client.
  */
 #ifndef OPENPCI_PRIVATE_MMIO_WINDOW_H
 #define OPENPCI_PRIVATE_MMIO_WINDOW_H
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <extgpu/extgpu.h>
+#include <extgpu/extgpu_driver_abi.h>
 
 #define OPENPCI_MMIO_WINDOW_BYTES 16384u
 #define OPENPCI_MMIO_WINDOW_SERVICE_NS UINT64_C(150000)
@@ -21,7 +21,7 @@ enum openpci_mmio_operation {
     OPENPCI_MMIO_SCALAR_READ, OPENPCI_MMIO_SCALAR_WRITE, OPENPCI_MMIO_BAR_WORD_WRITE
 };
 
-/* The SDK publishes one ticket at a time. Only a successfully claimed ticket
+/* The client publishes one ticket at a time. Only a successfully claimed ticket
  * may perform I/O. DONE_OFFLINE preserves the reply after the window ends.
  */
 struct openpci_mmio_window {

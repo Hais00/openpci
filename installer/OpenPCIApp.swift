@@ -52,7 +52,7 @@ struct OpenPCIApp: App {
                 Text("OpenPCI").font(.title2)
                 Text("AMD · NVIDIA · Intel · external PCI display-class devices")
                 Text(controller.status).textSelection(.enabled)
-                Text("Authorized applications can use an external GPU through the OpenPCI SDK. Activate the extension here, then choose the GPU from your application.")
+                Text("Authorized applications can use an external GPU through the OpenPCI driver. Activate the extension here, then choose the GPU from your application.")
                     .font(.callout)
                 HStack {
                     Button("Activate or update transport") { controller.submit(activate: true) }

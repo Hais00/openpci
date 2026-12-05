@@ -1,33 +1,3 @@
-add_executable(extgpu-native-contract native_contract.c)
-target_link_libraries(extgpu-native-contract PRIVATE extgpu)
-target_compile_options(extgpu-native-contract PRIVATE -Wall -Wextra -Werror)
-add_test(NAME sdk-native-readonly-contract COMMAND extgpu-native-contract)
-
-add_executable(extgpu-cpp-consumer cpp_consumer.cpp)
-target_link_libraries(extgpu-cpp-consumer PRIVATE extgpu)
-target_compile_options(extgpu-cpp-consumer PRIVATE -Wall -Wextra -Werror -pedantic-errors)
-add_test(NAME sdk-cpp17-binary-consumer COMMAND extgpu-cpp-consumer)
-
-add_library(extgpu-test-implementation STATIC ${EXTGPU_SDK_SOURCES})
-target_include_directories(extgpu-test-implementation PUBLIC "${PROJECT_SOURCE_DIR}/include"
-  "${PROJECT_SOURCE_DIR}/sdk")
-target_compile_definitions(extgpu-test-implementation PUBLIC EXTGPU_TESTING=1)
-target_compile_options(extgpu-test-implementation PRIVATE -Wall -Wextra -Werror -fblocks)
-target_link_libraries(extgpu-test-implementation PUBLIC "-framework IOKit" "-framework CoreFoundation")
-add_executable(extgpu-sdk-fault-contract sdk_fault_contract.c)
-target_link_libraries(extgpu-sdk-fault-contract PRIVATE extgpu-test-implementation)
-target_compile_options(extgpu-sdk-fault-contract PRIVATE -Wall -Wextra -Werror)
-add_test(NAME sdk-protocol-resource-fault-contract COMMAND extgpu-sdk-fault-contract)
-set_tests_properties(sdk-native-readonly-contract sdk-cpp17-binary-consumer
-  sdk-protocol-resource-fault-contract PROPERTIES TIMEOUT 20)
-if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "arm64" IN_LIST CMAKE_OSX_ARCHITECTURES)
-  foreach(pair "native-contract" "cpp-consumer" "sdk-fault-contract")
-    add_test(NAME sdk-rosetta-${pair}
-      COMMAND /usr/bin/arch -x86_64 $<TARGET_FILE:extgpu-${pair}>)
-    set_tests_properties(sdk-rosetta-${pair} PROPERTIES TIMEOUT 20)
-  endforeach()
-endif()
-
 add_executable(extgpu-driver-mmio-bounds-cache driver_mmio_bounds_cache.cpp)
 target_include_directories(extgpu-driver-mmio-bounds-cache PRIVATE "${PROJECT_SOURCE_DIR}/driver")
 target_compile_options(extgpu-driver-mmio-bounds-cache PRIVATE -Wall -Wextra -Werror -pedantic-errors)
@@ -45,19 +15,6 @@ target_include_directories(extgpu-driver-cold-removal-ledger PRIVATE
 target_compile_options(extgpu-driver-cold-removal-ledger PRIVATE -Wall -Wextra -Werror -pedantic-errors)
 add_test(NAME driver-cold-removal-ledger-policy COMMAND extgpu-driver-cold-removal-ledger)
 set_tests_properties(driver-cold-removal-ledger-policy PROPERTIES TIMEOUT 20)
-
-add_executable(extgpu-sdk-cold-removal-contract sdk_cold_removal_contract.c)
-target_link_libraries(extgpu-sdk-cold-removal-contract PRIVATE extgpu-test-implementation)
-target_compile_options(extgpu-sdk-cold-removal-contract PRIVATE -Wall -Wextra -Werror)
-add_test(NAME sdk-cold-removal-fault-contract COMMAND extgpu-sdk-cold-removal-contract)
-set_tests_properties(sdk-cold-removal-fault-contract PROPERTIES TIMEOUT 20)
-if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "arm64" IN_LIST CMAKE_OSX_ARCHITECTURES)
-  add_test(NAME driver-cold-removal-ledger-rosetta
-    COMMAND /usr/bin/arch -x86_64 $<TARGET_FILE:extgpu-driver-cold-removal-ledger>)
-  add_test(NAME sdk-cold-removal-fault-rosetta
-    COMMAND /usr/bin/arch -x86_64 $<TARGET_FILE:extgpu-sdk-cold-removal-contract>)
-  set_tests_properties(driver-cold-removal-ledger-rosetta sdk-cold-removal-fault-rosetta PROPERTIES TIMEOUT 20)
-endif()
 
 find_package(Threads REQUIRED)
 add_executable(extgpu-irq-mailbox-contract irq_mailbox_contract.c)
@@ -98,13 +55,6 @@ if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "arm64" IN_LIST CMAKE_OSX_ARCHIT
     COMMAND /usr/bin/arch -x86_64 $<TARGET_FILE:extgpu-driver-irq-cancellation>)
   set_tests_properties(driver-irq-cancellation-rosetta PROPERTIES TIMEOUT 30)
 endif()
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
-add_test(NAME sdk-installed-third-party-consumer
-  COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/installed_consumer.py"
-    --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>"
-    --work "${CMAKE_CURRENT_BINARY_DIR}/installed-consumer")
-set_tests_properties(sdk-installed-third-party-consumer PROPERTIES TIMEOUT 120)
-
 add_executable(extgpu-driver-dma-retirement driver_dma_retirement.cpp)
 target_include_directories(extgpu-driver-dma-retirement PRIVATE "${PROJECT_SOURCE_DIR}/driver")
 target_compile_options(extgpu-driver-dma-retirement PRIVATE -Wall -Wextra -Werror -pedantic-errors)
@@ -114,18 +64,6 @@ if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "arm64" IN_LIST CMAKE_OSX_ARCHIT
   add_test(NAME driver-shared-dma-retirement-rosetta
     COMMAND /usr/bin/arch -x86_64 $<TARGET_FILE:extgpu-driver-dma-retirement>)
   set_tests_properties(driver-shared-dma-retirement-rosetta PROPERTIES TIMEOUT 20)
-endif()
-
-add_executable(extgpu-sdk-review-state-contract sdk_review_state_contract.c
-  fixtures/gpu_teardown.c)
-target_link_libraries(extgpu-sdk-review-state-contract PRIVATE extgpu-test-implementation)
-target_compile_options(extgpu-sdk-review-state-contract PRIVATE -Wall -Wextra -Werror)
-add_test(NAME sdk-reviewed-error-state-contract COMMAND extgpu-sdk-review-state-contract)
-set_tests_properties(sdk-reviewed-error-state-contract PROPERTIES TIMEOUT 20)
-if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "arm64" IN_LIST CMAKE_OSX_ARCHITECTURES)
-  add_test(NAME sdk-reviewed-error-state-rosetta
-    COMMAND /usr/bin/arch -x86_64 $<TARGET_FILE:extgpu-sdk-review-state-contract>)
-  set_tests_properties(sdk-reviewed-error-state-rosetta PROPERTIES TIMEOUT 20)
 endif()
 
 add_executable(extgpu-driver-ownership-recovery driver_ownership_recovery.cpp)

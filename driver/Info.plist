@@ -121,6 +121,6 @@
 		</dict>
 	</dict>
 	<key>OSBundleUsageDescription</key>
-	<string>Allow authorized applications to access external PCIe GPUs through the OpenPCI SDK.</string>
+	<string>Allow authorized applications to access external PCIe GPUs through the OpenPCI driver.</string>
 </dict>
 </plist>

@@ -84,7 +84,7 @@ def configuration(link_monitor=False):
             'CFBundleName': 'OpenPCI',
             'IOKitPersonalities': personalities,
             'OSBundleUsageDescription': (
-                'Allow authorized applications to access external PCIe GPUs through the OpenPCI SDK.'
+                'Allow authorized applications to access external PCIe GPUs through the OpenPCI driver.'
             ),
         },
         'VFIOUserPCIDriver.entitlements': {
