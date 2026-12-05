@@ -20,6 +20,18 @@ an appropriately signed app and extension, Apple entitlements, provisioning
 profiles and user approval. The driver validates the matching Ready signing
 identity for signed direct BAR operations.
 
+## Development releases used by Ready
+
+Ready checks this repository’s Releases page for a published
+`OpenPCI-vMAJOR.MINOR.BUILD.zip` asset. Build the asset from a clean checkout of
+the corresponding tag with `tools/build_release.py`. The tag sets and verifies
+the same marketing version and build number in the installer and the DEXT.
+
+The ZIP contains the development-signed `OpenPCI.app`. Ready verifies the
+GitHub asset digest and requests activation only after the user accepts.
+Ready’s development installer is gated on SIP being disabled. macOS still
+controls whether the activation completes or requires approval.
+
 ## Driver contract tests
 
 Use CMake 3.24 or newer.

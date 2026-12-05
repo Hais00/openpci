@@ -3,6 +3,7 @@
 import argparse
 import datetime
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -64,6 +65,7 @@ def main():
                         help='Build only the isolated DEXT scheme, without the installer or any QEMU target')
     parser.add_argument('--plan', action='store_true', help='Print the build command without invoking Xcode')
     parser.add_argument('--build-root', type=Path)
+    parser.add_argument('--release-tag', help='Set the app and DEXT versions from vMAJOR.MINOR.BUILD')
     parser.add_argument('--allow-any-userclient-variant', action='store_true',
                         help='Select third-party entitlement variant; normal deployment still requires Apple approval')
     parser.add_argument('--team-id')
@@ -72,6 +74,11 @@ def main():
     parser.add_argument('--driver-profile')
     parser.add_argument('--receipt', type=Path, default=ROOT / 'preflight.json')
     args = parser.parse_args()
+    release = None
+    if args.release_tag:
+        release = re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.([1-9][0-9]*)', args.release_tag)
+        if release is None:
+            parser.error('--release-tag must be vMAJOR.MINOR.BUILD')
     building = args.unsigned_build or args.signed_build or args.development_build
     if building and args.build_root is None:
         parser.error('Builds require --build-root to select an explicit workspace with sufficient free space.')
@@ -108,6 +115,9 @@ def main():
                '-configuration', 'Debug', '-jobs', '1',
                '-derivedDataPath', str(build_root / 'DerivedData'),
                'CLANG_MODULE_CACHE_PATH=' + str(build_root / 'ModuleCache'), 'build']
+    if release is not None:
+        major, minor, build = release.groups()
+        command += [f'MARKETING_VERSION={major}.{minor}', f'CURRENT_PROJECT_VERSION={build}']
     if args.allow_any_userclient_variant:
         command += ['READY_DRIVER_ENTITLEMENTS=driver/VFIOUserPCIDriver.third-party.entitlements']
     if args.unsigned_build or args.development_build:
