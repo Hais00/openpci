@@ -12,7 +12,13 @@
 			<key>IOPCIClassMatch</key>
 			<string>0x03000000&amp;0xff000000</string>
 		</dict>
+		<dict>
+			<key>IOPCIClassMatch</key>
+			<string>0x06040000&amp;0xffff0000</string>
+		</dict>
 	</array>
+	<key>com.apple.developer.driverkit.transport.pci.bridge</key>
+	<true/>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 </dict>

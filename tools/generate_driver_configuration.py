@@ -12,6 +12,7 @@ PCI_SERVICE = 'VFIOUserPCIDriver'
 DISPLAY_CLIENT = 'VFIOUserPCIDriverUserClient'
 DISPLAY_CLASS = '0x03000000&0xff000000'
 AUDIO_CLASS = '0x04030000&0xffffff00'
+UPSTREAM_BRIDGE_CLASS = '0x06040000&0xffff0000'
 
 
 def service(provider, user_class):
@@ -29,7 +30,7 @@ def user_client(user_class):
     return {'IOClass': 'IOUserUserClient', 'IOUserClass': user_class}
 
 
-def configuration():
+def configuration(link_monitor=False):
     personalities = {}
     transport = []
 
@@ -49,13 +50,25 @@ def configuration():
     add_pci('OpenPCIExternalDisplay', None, DISPLAY_CLASS, {
         'OpenPCIUserClientProperties': user_client(DISPLAY_CLIENT),
     })
-    for model, vendor_id, audio_id in (
-        ('Vega', 0x1002, 0xAAF8),
-        ('RTX3090', 0x10DE, 0x1AEF),
-        ('Polaris', 0x1002, 0xAAF0),
-    ):
-        add_pci(f'OpenPCI{model}ResetCompanion', f'0x{audio_id:04x}{vendor_id:04x}', AUDIO_CLASS, {
-            'OpenPCIResetCompanion': True,
+    # The HDA function of any tunneled GPU. The driver accepts only function 1,
+    # and a group release still requires the exact display sibling.
+    add_pci('OpenPCIResetCompanion', None, AUDIO_CLASS, {
+        'OpenPCIResetCompanion': True,
+    })
+    # Tunneled bridges in a category of their own. The driver acts only on a
+    # PCIe switch nested below a Thunderbolt downstream port, such as a GPU's
+    # integrated switch, and never takes the bridge from the kernel.
+    add_pci('OpenPCIUpstreamLink', None, UPSTREAM_BRIDGE_CLASS, {
+        'IOMatchCategory': f'{BUNDLE}.upstream-link',
+        'IOUserClass': 'OpenPCIUpstreamLink',
+    })
+    if link_monitor:
+        # Closing a DriverKit PCI session can disable bridge forwarding.
+        # Enable this personality only in a hardware diagnostic build.
+        add_pci('OpenPCIUpstreamLinkMonitor', None, UPSTREAM_BRIDGE_CLASS, {
+            'IOMatchCategory': f'{BUNDLE}.upstream-link-monitor',
+            'IOUserClass': 'OpenPCIUpstreamLinkMonitor',
+            'OpenPCILinkMonitorClientProperties': user_client('OpenPCIUpstreamLinkMonitorClient'),
         })
     personalities['OpenPCIRecoveryBroker'] = {
         **service('IOUserResources', 'VFIOUserRecoveryBroker'),
@@ -77,6 +90,7 @@ def configuration():
         'VFIOUserPCIDriver.entitlements': {
             'com.apple.developer.driverkit': True,
             'com.apple.developer.driverkit.transport.pci': transport,
+            'com.apple.developer.driverkit.transport.pci.bridge': True,
             'com.apple.security.app-sandbox': True,
         },
     }
@@ -85,8 +99,10 @@ def configuration():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Check rather than write the generated files')
+    parser.add_argument('--link-monitor', action='store_true',
+                        help='Enable the tunneled bridge monitor for a local diagnostic build')
     args = parser.parse_args()
-    for name, policy in configuration().items():
+    for name, policy in configuration(args.link_monitor).items():
         path = DRIVER / name
         contents = plistlib.dumps(policy)
         if args.check:

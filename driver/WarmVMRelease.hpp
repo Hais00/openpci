@@ -33,7 +33,7 @@ struct WarmVMRelease {
     bool begin(const WarmVMKey &requested, uint64_t registry,
                const PCIResetScope &scope = {}, uint32_t method = EXTGPU_SELECTOR_WARM_RELEASE_VM_FLR)
     {
-        const bool probe = method == EXTGPU_SELECTOR_PROBE_VEGA_PERST;
+        const bool probe = method == EXTGPU_SELECTOR_PROBE_GROUP_WARM_RESET;
         if (phase != idle || !requested.generation || !registry ||
             (method != EXTGPU_SELECTOR_WARM_RELEASE_VM_FLR && !scope.valid_ids()) ||
             (probe && requested.bytes) || (!requested.bytes && requested.registration))
@@ -56,8 +56,7 @@ struct WarmVMRelease {
     bool has_group_release_receipt(const WarmVMKey &requested, const PCIResetScope &scope, uint32_t method) const
     {
         return phase == closed &&
-            (method == EXTGPU_SELECTOR_WARM_RELEASE_VM_VEGA || method == EXTGPU_SELECTOR_WARM_RELEASE_VM_RTX3090 ||
-             method == EXTGPU_SELECTOR_WARM_RELEASE_VM_POLARIS) &&
+            is_group_release_selector(method) &&
             selector == method && scope.valid_ids() && key.matches(requested) && group_scope.matches(scope);
     }
 

@@ -1,0 +1,12 @@
+#ifndef OPENPCI_UPSTREAM_LINK_IIG
+#define OPENPCI_UPSTREAM_LINK_IIG
+
+#include <DriverKit/IOService.iig>
+
+class OpenPCIUpstreamLink : public IOService {
+public:
+    kern_return_t Start(IOService *provider) override;
+    kern_return_t Stop(IOService *provider) override;
+};
+
+#endif

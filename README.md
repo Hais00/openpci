@@ -19,13 +19,7 @@ python3 tools/build_driver.py --unsigned-build --build-root build/driver \
 
 The SDK installs `libextgpu`, headers, a CMake package and the `extgpu-info` inventory utility. The Xcode build produces the installer app and its embedded DEXT. An unsigned build is for compilation checks. Activation requires a signed app and DEXT, appropriate Apple entitlements and provisioning profiles, and user approval. Run `python3 tools/build_driver.py --help` for signing options.
 
-For Ready deployments that enable direct BAR mapping, generate a local signing identity **before** building the DEXT:
-
-```sh
-mkdir -p "$HOME/.config/openpci"
-swift tools/create_direct_bar_key.swift \
-  "$HOME/.config/openpci/direct-bar.key" driver/DirectBARPublicKey.local.hpp
-```
+Build 87 uses the embedded Ready verification key for signed direct BAR operations. These operations require a client with the matching signing identity and DriverKit and Hypervisor entitlements.
 
 See [SDK usage](sdk/README.md) for device ownership and release requirements.
 

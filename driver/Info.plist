@@ -39,62 +39,6 @@
 				<string>VFIOUserPCIDriverUserClient</string>
 			</dict>
 		</dict>
-		<key>OpenPCIPolarisResetCompanion</key>
-		<dict>
-			<key>CFBundleIdentifier</key>
-			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-			<key>IOClass</key>
-			<string>IOUserService</string>
-			<key>IOPCIClassMatch</key>
-			<string>0x04030000&amp;0xffffff00</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0xaaf01002</string>
-			<key>IOPCITunnelCompatible</key>
-			<true/>
-			<key>IOPropertyMatch</key>
-			<dict>
-				<key>IOPCITunnelled</key>
-				<true/>
-			</dict>
-			<key>IOProviderClass</key>
-			<string>IOPCIDevice</string>
-			<key>IOUserClass</key>
-			<string>VFIOUserPCIDriver</string>
-			<key>IOUserServerName</key>
-			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-			<key>IOUserServerOneProcess</key>
-			<true/>
-			<key>OpenPCIResetCompanion</key>
-			<true/>
-		</dict>
-		<key>OpenPCIRTX3090ResetCompanion</key>
-		<dict>
-			<key>CFBundleIdentifier</key>
-			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-			<key>IOClass</key>
-			<string>IOUserService</string>
-			<key>IOPCIClassMatch</key>
-			<string>0x04030000&amp;0xffffff00</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0x1aef10de</string>
-			<key>IOPCITunnelCompatible</key>
-			<true/>
-			<key>IOPropertyMatch</key>
-			<dict>
-				<key>IOPCITunnelled</key>
-				<true/>
-			</dict>
-			<key>IOProviderClass</key>
-			<string>IOPCIDevice</string>
-			<key>IOUserClass</key>
-			<string>VFIOUserPCIDriver</string>
-			<key>IOUserServerName</key>
-			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-			<key>IOUserServerOneProcess</key>
-			<true/>
-			<key>OpenPCIResetCompanion</key>
-			<true/>
-		</dict>
 		<key>OpenPCIRecoveryBroker</key>
 		<dict>
 			<key>CFBundleIdentifier</key>
@@ -123,7 +67,7 @@
 				<string>VFIOUserRecoveryUserClient</string>
 			</dict>
 		</dict>
-		<key>OpenPCIVegaResetCompanion</key>
+		<key>OpenPCIResetCompanion</key>
 		<dict>
 			<key>CFBundleIdentifier</key>
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
@@ -131,8 +75,6 @@
 			<string>IOUserService</string>
 			<key>IOPCIClassMatch</key>
 			<string>0x04030000&amp;0xffffff00</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0xaaf81002</string>
 			<key>IOPCITunnelCompatible</key>
 			<true/>
 			<key>IOPropertyMatch</key>
@@ -149,6 +91,32 @@
 			<key>IOUserServerOneProcess</key>
 			<true/>
 			<key>OpenPCIResetCompanion</key>
+			<true/>
+		</dict>
+		<key>OpenPCIUpstreamLink</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOClass</key>
+			<string>IOUserService</string>
+			<key>IOMatchCategory</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).upstream-link</string>
+			<key>IOPCIClassMatch</key>
+			<string>0x06040000&amp;0xffff0000</string>
+			<key>IOPCITunnelCompatible</key>
+			<true/>
+			<key>IOPropertyMatch</key>
+			<dict>
+				<key>IOPCITunnelled</key>
+				<true/>
+			</dict>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+			<key>IOUserClass</key>
+			<string>OpenPCIUpstreamLink</string>
+			<key>IOUserServerName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOUserServerOneProcess</key>
 			<true/>
 		</dict>
 	</dict>

@@ -1,0 +1,12 @@
+#ifndef OPENPCI_UPSTREAM_LINK_MONITOR_IIG
+#define OPENPCI_UPSTREAM_LINK_MONITOR_IIG
+
+#include <DriverKit/IOService.iig>
+
+class OpenPCIUpstreamLinkMonitor : public IOService {
+public:
+    kern_return_t Start(IOService *provider) override;
+    kern_return_t NewUserClient(uint32_t type, IOUserClient **connection) override;
+};
+
+#endif

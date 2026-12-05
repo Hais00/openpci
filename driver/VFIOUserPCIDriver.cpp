@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-
 #include <os/log.h>
 
 #include <string.h>
@@ -43,7 +42,8 @@ int cced25519_verify(const ccdigest_info *, size_t, const void *, const uint8_t[
 #include "MMIOBoundsCache.hpp"
 #include "ColdRemovalLedger.hpp"
 #include "WarmVMRelease.hpp"
-#include "VegaBarAssignments.hpp"
+#include "BarAssignments.hpp"
+#include "LinkPolicy.hpp"
 #include "privateRecoveryBrokerSupport.hpp"
 
 
@@ -413,6 +413,25 @@ static bool ready_is_reset_companion(IOPCIDevice *pciDevice, const VFIOUserPCIDe
     return tunneled;
 }
 
+/* A function that answers no configuration request has lost its link. A
+ * reset from the port above it does not bring such a link back, so refuse
+ * the claim at once and say why, instead of failing later in the session. */
+static kern_return_t ready_require_reachable(IOPCIDevice *pci)
+{
+    uint16_t vendor = UINT16_MAX;
+    unsigned waited_ms = 0;
+    for (;; waited_ms += 20) {
+        pci->ConfigurationRead16(0, &vendor);
+        if (vendor != UINT16_MAX || waited_ms >= 200) break;
+        IOSleep(20);
+    }
+    if (vendor != UINT16_MAX) return kIOReturnSuccess;
+    uint64_t registry = 0;
+    pci->GetRegistryEntryID(&registry);
+    os_log(OS_LOG_DEFAULT, "extgpu: function provider=%#llx answers no configuration request; claim refused", registry);
+    return kIOReturnNotResponding;
+}
+
 static kern_return_t vfio_user_claim_exclusive(VFIOUserPCIDriverUserClient *client,
                                                VFIOUserPCIDriver *driver)
 {
@@ -433,6 +452,14 @@ static kern_return_t vfio_user_claim_exclusive(VFIOUserPCIDriverUserClient *clie
     auto status = ready_validate_external_gpu(pci);
     if (status == kIOReturnSuccess) status = pci->Open(client, 0);
     if (status != kIOReturnSuccess) return status;
+    status = ready_require_reachable(pci);
+    if (status != kIOReturnSuccess) {
+        pci->Close(client, 0);
+        return status;
+    }
+    /* Configuration access needs the open provider. Each claim restores the
+     * fastest link and ASPM off, including after a reset of the last owner. */
+    openpci_maximize_link(pci, "display");
 
     provider.openerClient = client;
     provider.providerClaimRefs = 1;
@@ -2456,15 +2483,6 @@ static bool ready_post_reset_quiet(IOPCIDevice *pci, uint64_t id, uint32_t expec
  * DriverKit exposes provider identity but no bridge-child iterator. Here we
  * additionally require the exact, live same-server pair, both functions
  * exclusively held, and exact registry IDs before and after reset. */
-static const extgpu_driver::ResetPair *ready_warm_reset_pair(uint64_t selector)
-{
-    switch (selector) {
-    case EXTGPU_SELECTOR_WARM_RELEASE_VM_VEGA: return &extgpu_driver::VegaResetPair;
-    case EXTGPU_SELECTOR_WARM_RELEASE_VM_RTX3090: return &extgpu_driver::RTX3090ResetPair;
-    case EXTGPU_SELECTOR_WARM_RELEASE_VM_POLARIS: return &extgpu_driver::PolarisResetPair;
-    default: return nullptr;
-    }
-}
 
 static kern_return_t ready_group_preflight(VFIOUserPCIDriverUserClient *client,
                                           VFIOUserPCIDriver *gpu,
@@ -2475,8 +2493,7 @@ static kern_return_t ready_group_preflight(VFIOUserPCIDriverUserClient *client,
         return kIOReturnBadArgument;
     const auto *in = args->scalarInput;
     const extgpu_driver::PCIResetScope scope{in[2], in[3], in[4]};
-    const auto *pair = ready_warm_reset_pair(in[1]);
-    if (!scope.valid_ids() || !pair) return kIOReturnBadArgument;
+    if (!scope.valid_ids() || !extgpu_driver::is_group_release_selector(in[1])) return kIOReturnBadArgument;
     if (!ready_hypervisor_client_entitled(client)) return kIOReturnNotPermitted;
 
     auto *audio = retain_reset_companion(scope.audio);
@@ -2494,7 +2511,7 @@ static kern_return_t ready_group_preflight(VFIOUserPCIDriverUserClient *client,
                 extgpu_driver::ResetFunction displayIdentity{}, audioIdentity{};
                 result = audio->ivars->resetCompanion &&
                     ready_reset_member(gpu, &displayIdentity) && ready_reset_member(audio, &audioIdentity) &&
-                    scope.is_pair(displayIdentity, audioIdentity, *pair) ? kIOReturnSuccess : kIOReturnUnsupported;
+                    scope.is_pair(displayIdentity, audioIdentity) ? kIOReturnSuccess : kIOReturnUnsupported;
             }
         }
     }
@@ -2509,10 +2526,10 @@ static kern_return_t ready_begin_group_warm_release(VFIOUserPCIDriverUserClient 
                                                    uint32_t selector)
 {
     using Ledger = extgpu_driver::WarmVMRelease;
-    const auto *pair = ready_warm_reset_pair(
-        selector == EXTGPU_SELECTOR_PROBE_VEGA_PERST ? EXTGPU_SELECTOR_WARM_RELEASE_VM_VEGA : selector);
+    const bool group_method = selector == EXTGPU_SELECTOR_PROBE_GROUP_WARM_RESET ||
+        extgpu_driver::is_group_release_selector(selector);
     const bool entitled = ready_hypervisor_client_entitled(client);
-    if (!scope.valid_ids() || !entitled || !pair) {
+    if (!scope.valid_ids() || !entitled || !group_method) {
         os_log(OS_LOG_DEFAULT, "extgpu: WarmVM diagnostic scope_or_entitlement ids=%d entitled=%d",
                scope.valid_ids(), entitled);
         return kIOReturnUnsupported;
@@ -2543,7 +2560,7 @@ static kern_return_t ready_begin_group_warm_release(VFIOUserPCIDriverUserClient 
     extgpu_driver::ResetFunction g{}, a{};
     const bool gpuMember = ready_reset_member(gpu, &g);
     const bool audioMember = ready_reset_member(audio, &a);
-    const bool pairMatches = gpuMember && audioMember && scope.is_pair(g, a, *pair);
+    const bool pairMatches = gpuMember && audioMember && scope.is_pair(g, a);
     if (!pairMatches) {
         os_log(OS_LOG_DEFAULT,
                "extgpu: WarmVM diagnostic reset_pair_invalid gpu=%d audio=%d pair=%d",
@@ -2563,7 +2580,7 @@ static kern_return_t ready_begin_group_warm_release(VFIOUserPCIDriverUserClient 
     if (ap->Open(audio, 0) != kIOReturnSuccess) return kIOReturnError;
     ready_clear_bar_cache_locked(gpu);
     ledger.pci_identifier = g.device << 16 | g.vendor;
-    ledger.companion_pci_identifier = pair->audio_id();
+    ledger.companion_pci_identifier = a.device << 16 | a.vendor;
     return ledger.advance(Ledger::quiescing) ? kIOReturnSuccess : kIOReturnError;
 }
 
@@ -2610,13 +2627,13 @@ static kern_return_t ready_vm_flr_preflight(VFIOUserPCIDriverUserClient *client,
     return kIOReturnSuccess;
 }
 
-static kern_return_t ready_restore_vega_bars(VFIOUserPCIDriverUserClient *client,
-                                            VFIOUserPCIDriver *driver,
-                                            IOUserClientMethodArguments *args)
+static kern_return_t ready_restore_bars(VFIOUserPCIDriverUserClient *client,
+                                       VFIOUserPCIDriver *driver,
+                                       IOUserClientMethodArguments *args)
 {
-    using Assignments = extgpu_driver::VegaBarAssignments;
-    if (!args->scalarInput || args->scalarInputCount != EXTGPU_RESTORE_VEGA_BARS_WORDS ||
-        !args->scalarOutput || args->scalarOutputCount != EXTGPU_RESTORE_VEGA_BARS_WORDS)
+    using Assignments = extgpu_driver::BarAssignments;
+    if (!args->scalarInput || args->scalarInputCount != EXTGPU_RESTORE_BARS_WORDS ||
+        !args->scalarOutput || args->scalarOutputCount != EXTGPU_RESTORE_BARS_WORDS)
         return kIOReturnBadArgument;
     auto *state = client->ivars;
     if (!state->claimPristine || state->hardwareMutated || state->everPreparedDMA || state->barMappingIssued ||
@@ -2630,16 +2647,13 @@ static kern_return_t ready_restore_vega_bars(VFIOUserPCIDriverUserClient *client
     auto *pci = vfio_user_get_pci_device(driver);
     extgpu_driver::ResetFunction identity{};
     if (!pci || !ready_reset_member(driver, &identity) || identity.registry != args->scalarInput[1] ||
-        identity.vendor != 0x1002 || identity.device != 0x687f || identity.class_code != 0x030000 ||
-        identity.function != 0 || ready_validate_external_gpu(pci) != kIOReturnSuccess)
+        (identity.class_code >> 16) != 0x03 || identity.function != 0 ||
+        ready_validate_external_gpu(pci) != kIOReturnSuccess)
         return kIOReturnUnsupported;
-    uint32_t revision = UINT32_MAX, subsystem = UINT32_MAX;
-    pci->ConfigurationRead32(8, &revision);
-    pci->ConfigurationRead32(0x2c, &subsystem);
-    if (revision != 0x030000c1u || subsystem != 0xe37f1da2u) return kIOReturnUnsupported;
+    const uint32_t pci_id = identity.device << 16 | identity.vendor;
     uint16_t command = UINT16_MAX;
     pci->ConfigurationRead16(4, &command);
-    if ((command & 7u) || !ready_post_reset_quiet(pci, identity.registry, 0x687f1002u))
+    if ((command & 7u) || !ready_post_reset_quiet(pci, identity.registry, pci_id))
         return kIOReturnNotReady;
 
     OSDictionary *props = nullptr;
@@ -2656,49 +2670,66 @@ static kern_return_t ready_restore_vega_bars(VFIOUserPCIDriverUserClient *client
     props->release();
     if (!valid) return kIOReturnUnsupported;
 
-    uint32_t expected[3]{}, before[3]{};
-    for (unsigned i = 0; i < 3; ++i) {
-        const unsigned reg = Assignments::registers[i];
-        const uint8_t flags = i < 2 ? 0xc : 0;
-        uint8_t memory = 0, type = 0;
+    /* Every memory BAR the device implements must have a kernel assignment of
+     * its own size and kind. Each register is either intact or cleared to its
+     * read-only type bits; anything else is left alone. */
+    struct Write { unsigned reg; uint32_t low, high, before_low, before_high; bool wide; };
+    Write plan[Assignments::kMaxBars]{};
+    unsigned planned = 0;
+    for (unsigned i = 0; i < Assignments::kMaxBars; ++i) {
+        uint8_t memory = UINT8_MAX, type = UINT8_MAX;
         uint64_t size = 0;
-        if (pci->GetBARInfo((reg - 0x10) / 4, &memory, &size, &type) != kIOReturnSuccess ||
-            size != assignments.ranges[i].size || type != flags)
-            return kIOReturnUnsupported;
-        expected[i] = assignments.ranges[i].address | flags;
-        pci->ConfigurationRead32(reg, &before[i]);
-        if (before[i] != expected[i] && before[i] != flags) return kIOReturnUnsupported;
-        if (i < 2) {
-            uint32_t upper = UINT32_MAX;
-            pci->ConfigurationRead32(reg + 4, &upper);
-            if (upper) return kIOReturnUnsupported;
+        const auto &cell = assignments.bars[i];
+        if (pci->GetBARInfo(static_cast<uint8_t>(i), &memory, &size, &type) != kIOReturnSuccess || !size) {
+            if (cell.assigned) return kIOReturnUnsupported;
+            continue;
         }
+        if (type == kPCIBARTypeIO) continue;
+        const bool wide = type == kPCIBARTypeM64 || type == kPCIBARTypeM64PF;
+        const bool prefetchable = type == kPCIBARTypeM32PF || type == kPCIBARTypeM64PF;
+        if (!cell.assigned || cell.size != size || cell.prefetchable != prefetchable ||
+            (!wide && (cell.address >> 32)) || (wide && i + 1 >= Assignments::kMaxBars))
+            return kIOReturnUnsupported;
+        const unsigned reg = 0x10 + 4 * i;
+        uint32_t low = UINT32_MAX, high = 0;
+        pci->ConfigurationRead32(reg, &low);
+        if (wide) pci->ConfigurationRead32(reg + 4, &high);
+        const uint32_t expected_low = static_cast<uint32_t>(cell.address) | type;
+        const uint32_t expected_high = static_cast<uint32_t>(cell.address >> 32);
+        const bool intact = low == expected_low && (!wide || high == expected_high);
+        const bool cleared = low == type && (!wide || high == 0);
+        if (!intact && !cleared) return kIOReturnUnsupported;
+        if (!intact) plan[planned++] = {reg, expected_low, expected_high, low, high, wide};
+        if (wide) ++i;
     }
 
     bool complete = true;
-    for (unsigned i = 0; i < 3; ++i) {
-        if (before[i] == expected[i]) continue;
-        const unsigned reg = Assignments::registers[i];
+    for (unsigned i = 0; i < planned; ++i) {
+        const auto &w = plan[i];
         uint16_t check_command = UINT16_MAX;
         pci->ConfigurationRead16(4, &check_command);
         if (check_command != command) return kIOReturnNotReady;
         state->hardwareMutated = true;
-        pci->ConfigurationWrite32(reg, expected[i]);
-        uint32_t check = UINT32_MAX;
-        pci->ConfigurationRead32(reg, &check);
-        if (check != expected[i] && check != before[i]) return kIOReturnError;
-        complete = complete && check == expected[i];
+        if (w.wide) pci->ConfigurationWrite32(w.reg + 4, w.high);
+        pci->ConfigurationWrite32(w.reg, w.low);
+        uint32_t check = UINT32_MAX, check_high = 0;
+        pci->ConfigurationRead32(w.reg, &check);
+        if (w.wide) pci->ConfigurationRead32(w.reg + 4, &check_high);
+        const bool written = check == w.low && (!w.wide || check_high == w.high);
+        const bool unchanged = check == w.before_low && (!w.wide || check_high == w.before_high);
+        if (!written && !unchanged) return kIOReturnError;
+        complete = complete && written;
     }
     uint16_t final_command = UINT16_MAX;
     pci->ConfigurationRead16(4, &final_command);
-    if (final_command != command || !ready_post_reset_quiet(pci, identity.registry, 0x687f1002u))
+    if (final_command != command || !ready_post_reset_quiet(pci, identity.registry, pci_id))
         return kIOReturnError;
     // Restoring only the kernel's existing assignments with decode off
     // changes no GPU workload state and leaves a safely releasable claim.
     state->hardwareMutated = false;
     ready_clear_bar_cache_locked(driver);
     if (!complete) return kIOReturnUnsupported;
-    memcpy(args->scalarOutput, args->scalarInput, EXTGPU_RESTORE_VEGA_BARS_WORDS * sizeof(uint64_t));
+    memcpy(args->scalarOutput, args->scalarInput, EXTGPU_RESTORE_BARS_WORDS * sizeof(uint64_t));
     return kIOReturnSuccess;
 }
 
@@ -2780,7 +2811,7 @@ static kern_return_t ready_issue_drained_reset(VFIOUserPCIDriverUserClient *clie
     using Ledger = extgpu_driver::WarmVMRelease;
     auto *state = client->ivars;
     auto &ledger = state->warmVMRelease;
-    const bool perst_probe = ledger.selector == EXTGPU_SELECTOR_PROBE_VEGA_PERST;
+    const bool perst_probe = ledger.selector == EXTGPU_SELECTOR_PROBE_GROUP_WARM_RESET;
     ReadyProviderLock provider(&driver->ivars->stateLock);
     if (driver->ivars->stopping || driver->ivars->quarantined || !driver->ivars->providerClaimed ||
         driver->ivars->openerClient != client || driver->ivars->generation != ledger.key.generation)
@@ -2791,10 +2822,10 @@ static kern_return_t ready_issue_drained_reset(VFIOUserPCIDriverUserClient *clie
             return kIOReturnNotReady;
         const auto result = pci->Reset(kind, kIOPCIDeviceResetOptionNone);
         if (perst_probe) {
-            os_log(OS_LOG_DEFAULT, "extgpu: scoped idle Vega PERST probe returned %#x", result);
-            if (result == kIOReturnSuccess) ledger.perst_outcome = EXTGPU_VEGA_PERST_RESET;
-            else if (result == kIOReturnUnsupported) ledger.perst_outcome = EXTGPU_VEGA_PERST_UNSUPPORTED;
-            else ledger.perst_outcome = EXTGPU_VEGA_PERST_NATIVE_ERROR | static_cast<uint32_t>(result);
+            os_log(OS_LOG_DEFAULT, "extgpu: scoped idle group PERST probe returned %#x", result);
+            if (result == kIOReturnSuccess) ledger.perst_outcome = EXTGPU_GROUP_WARM_RESET_ISSUED;
+            else if (result == kIOReturnUnsupported) ledger.perst_outcome = EXTGPU_GROUP_WARM_RESET_UNSUPPORTED;
+            else ledger.perst_outcome = EXTGPU_GROUP_WARM_RESET_NATIVE_ERROR | static_cast<uint32_t>(result);
         } else if (result != kIOReturnSuccess) {
             os_log(OS_LOG_DEFAULT, "extgpu: VM reset returned %#x; keeping original DMA lease", result);
             return kIOReturnError;
@@ -2820,10 +2851,10 @@ static kern_return_t ready_warm_release_vm(VFIOUserPCIDriverUserClient *client,
 {
     using Ledger = extgpu_driver::WarmVMRelease;
     const bool group = selector != EXTGPU_SELECTOR_WARM_RELEASE_VM_FLR;
-    const bool perst_probe = selector == EXTGPU_SELECTOR_PROBE_VEGA_PERST;
-    const unsigned request_words = group ? EXTGPU_WARM_VEGA_REQUEST_WORDS : EXTGPU_WARM_VM_REQUEST_WORDS;
-    const unsigned reply_words = perst_probe ? EXTGPU_VEGA_PERST_REPLY_WORDS :
-        group ? EXTGPU_WARM_VEGA_REPLY_WORDS : EXTGPU_WARM_VM_REPLY_WORDS;
+    const bool perst_probe = selector == EXTGPU_SELECTOR_PROBE_GROUP_WARM_RESET;
+    const unsigned request_words = group ? EXTGPU_WARM_GROUP_REQUEST_WORDS : EXTGPU_WARM_VM_REQUEST_WORDS;
+    const unsigned reply_words = perst_probe ? EXTGPU_GROUP_WARM_RESET_REPLY_WORDS :
+        group ? EXTGPU_WARM_GROUP_REPLY_WORDS : EXTGPU_WARM_VM_REPLY_WORDS;
     if (!arguments->scalarInput || arguments->scalarInputCount != request_words ||
         !arguments->scalarOutput || arguments->scalarOutputCount != reply_words)
         return kIOReturnBadArgument;
@@ -2940,7 +2971,7 @@ static kern_return_t ready_warm_release_vm(VFIOUserPCIDriverUserClient *client,
                 audio->release();
             }
             ready_close_claim_locked(client, driver, pci,
-                                     !perst_probe || ledger.perst_outcome == EXTGPU_VEGA_PERST_RESET);
+                                     !perst_probe || ledger.perst_outcome == EXTGPU_GROUP_WARM_RESET_ISSUED);
             if (!ledger.advance(Ledger::closed)) return kIOReturnError;
         }
     }
@@ -2954,16 +2985,16 @@ static kern_return_t ready_warm_release_vm(VFIOUserPCIDriverUserClient *client,
 static kern_return_t ready_group_release_receipt(const extgpu_driver::WarmVMRelease &ledger,
                                                 IOUserClientMethodArguments *args, uint32_t method)
 {
-    if (!args->scalarInput || args->scalarInputCount != EXTGPU_WARM_VEGA_REQUEST_WORDS ||
-        !args->scalarOutput || args->scalarOutputCount != EXTGPU_WARM_VEGA_REPLY_WORDS)
+    if (!args->scalarInput || args->scalarInputCount != EXTGPU_WARM_GROUP_REQUEST_WORDS ||
+        !args->scalarOutput || args->scalarOutputCount != EXTGPU_WARM_GROUP_REPLY_WORDS)
         return kIOReturnBadArgument;
     const auto *in = args->scalarInput;
     const extgpu_driver::WarmVMKey key = {in[0], in[1], in[2]};
     const extgpu_driver::PCIResetScope scope = {in[3], in[4], in[5]};
     if (ledger.phase != extgpu_driver::WarmVMRelease::closed) return kIOReturnNotReady;
     if (!ledger.has_group_release_receipt(key, scope, method)) return kIOReturnNotPermitted;
-    memcpy(args->scalarOutput, in, EXTGPU_WARM_VEGA_REQUEST_WORDS * sizeof(*in));
-    args->scalarOutput[EXTGPU_WARM_VEGA_REQUEST_WORDS] = EXTGPU_WARM_VM_CLOSED;
+    memcpy(args->scalarOutput, in, EXTGPU_WARM_GROUP_REQUEST_WORDS * sizeof(*in));
+    args->scalarOutput[EXTGPU_WARM_GROUP_REQUEST_WORDS] = EXTGPU_WARM_VM_CLOSED;
     return kIOReturnSuccess;
 }
 
@@ -2981,15 +3012,10 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
         selector != EXTGPU_SELECTOR_MMIO_WINDOW && selector != EXTGPU_SELECTOR_BAR_WORDS &&
         selector != EXTGPU_SELECTOR_MMIO_RING_KICK)
         ivars->mmioMemoryEnable = {};
-    if (selector == EXTGPU_SELECTOR_VEGA_RELEASE_RECEIPT)
-        return ready_group_release_receipt(ivars->warmVMRelease, arguments, EXTGPU_SELECTOR_WARM_RELEASE_VM_VEGA);
-    if (selector == EXTGPU_SELECTOR_RTX3090_RELEASE_RECEIPT)
-        return ready_group_release_receipt(ivars->warmVMRelease, arguments, EXTGPU_SELECTOR_WARM_RELEASE_VM_RTX3090);
-    if (selector == EXTGPU_SELECTOR_POLARIS_RELEASE_RECEIPT)
-        return ready_group_release_receipt(ivars->warmVMRelease, arguments, EXTGPU_SELECTOR_WARM_RELEASE_VM_POLARIS);
-    if (selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_FLR || selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_VEGA ||
-        selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_RTX3090 || selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_POLARIS ||
-        selector == EXTGPU_SELECTOR_PROBE_VEGA_PERST)
+    if (const uint64_t release = extgpu_driver::group_release_for_receipt(selector))
+        return ready_group_release_receipt(ivars->warmVMRelease, arguments, static_cast<uint32_t>(release));
+    if (selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_FLR || extgpu_driver::is_group_release_selector(selector) ||
+        selector == EXTGPU_SELECTOR_PROBE_GROUP_WARM_RESET)
         return ready_warm_release_vm(this, arguments, static_cast<uint32_t>(selector));
     if (ivars->warmVMRelease.phase != extgpu_driver::WarmVMRelease::idle)
         return kIOReturnNotPermitted;
@@ -3021,33 +3047,6 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
 
     auto *ownedDriver = OSDynamicCast(VFIOUserPCIDriver, driverService);
     if (ownedDriver == nullptr || ownedDriver->ivars == nullptr) return kIOReturnNotAttached;
-    if (selector == 0x7e04) {
-        if (!ready_hypervisor_client_entitled(this) || !ivars->claimed ||
-            !ivars->authProbeUsed || ivars->authFullVM || !ivars->authProbeBarIssued ||
-            !ivars->authProbeMSEEnabled || arguments->scalarInputCount != 0 ||
-            !arguments->scalarOutput || arguments->scalarOutputCount != 1)
-            return kIOReturnNotPermitted;
-        ReadyProviderLock lock(&ownedDriver->ivars->stateLock);
-        const auto owner = ready_owner_status_locked(this, ownedDriver, ivars->authProbeChallenge[2]);
-        if (owner != kIOReturnSuccess) return owner;
-        auto *pci = vfio_user_get_pci_device(ownedDriver);
-        if (!pci) return kIOReturnNotAttached;
-        // This optional probe reads the Vega 10 GRBM_STATUS register.
-        extgpu_driver::ResetFunction identity{};
-        if (!ready_reset_member(ownedDriver, &identity) || identity.vendor != 0x1002 ||
-            identity.device != 0x687f || identity.class_code != 0x030000 || identity.function != 0)
-            return kIOReturnUnsupported;
-        uint8_t memoryIndex = UINT8_MAX, attributes = 0;
-        uint64_t length = 0;
-        const auto barStatus = pci->GetBARInfo(5, &memoryIndex, &length, &attributes);
-        if (barStatus != kIOReturnSuccess || memoryIndex == UINT8_MAX ||
-            length != (UINT64_C(512) << 10) || 0x8010u > length - 4)
-            return kIOReturnNotReady;
-        uint32_t value = UINT32_MAX;
-        pci->MemoryRead32(memoryIndex, 0x8010, &value);
-        arguments->scalarOutput[0] = value;
-        return kIOReturnSuccess;
-    }
     if (selector == 0x7e03) {
         if (!ready_hypervisor_client_entitled(this) || !ivars->claimed ||
             !ivars->authProbeUsed || ivars->authFullVM || !ivars->authProbeBarIssued ||
@@ -3181,10 +3180,11 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
             EXTGPU_CAP_DMA_ALLOCATE | EXTGPU_CAP_DMA_REGISTER | EXTGPU_CAP_IRQ_ASYNC | EXTGPU_CAP_FLR_API |
             EXTGPU_CAP_EXCLUSIVE_CLAIM | EXTGPU_CAP_GENERATION | EXTGPU_CAP_SAFE_RELEASE | EXTGPU_CAP_CONFIGURABLE_DMA_MASK |
             EXTGPU_CAP_IRQ_RETIRE | EXTGPU_CAP_COLD_REMOVAL | EXTGPU_CAP_RECOVERY_BROKER |
-            EXTGPU_CAP_WARM_VM_FLR_RELEASE | EXTGPU_CAP_WARM_VM_VEGA_RELEASE | EXTGPU_CAP_VEGA_PERST_PROBE |
-            EXTGPU_CAP_VM_FLR_PREFLIGHT | EXTGPU_CAP_RESTORE_VEGA_BARS | EXTGPU_CAP_BAR_WORDS |
-            EXTGPU_CAP_VEGA_RELEASE_RECEIPT | EXTGPU_CAP_WARM_VM_STARTUP_RELEASE |
-            EXTGPU_CAP_WARM_VM_RTX3090_RELEASE | EXTGPU_CAP_WARM_VM_POLARIS_RELEASE |
+            EXTGPU_CAP_WARM_VM_FLR_RELEASE | EXTGPU_CAP_WARM_VM_GROUP_RELEASE | EXTGPU_CAP_GROUP_WARM_RESET_PROBE |
+            EXTGPU_CAP_VM_FLR_PREFLIGHT | EXTGPU_CAP_RESTORE_BARS | EXTGPU_CAP_BAR_WORDS |
+            EXTGPU_CAP_GROUP_RELEASE_RECEIPT | EXTGPU_CAP_WARM_VM_STARTUP_RELEASE |
+            EXTGPU_CAP_WARM_VM_GROUP_RELEASE_ALIAS_35 | EXTGPU_CAP_WARM_VM_GROUP_RELEASE_ALIAS_37 |
+            EXTGPU_CAP_TOPOLOGY_GROUP_RELEASE | EXTGPU_CAP_ASSIGNED_BAR_RESTORE |
             EXTGPU_CAP_PREFETCHABLE_BAR_WORDS | EXTGPU_CAP_WARM_VM_NO_DMA_RELEASE | EXTGPU_CAP_MMIO_WINDOW |
             EXTGPU_CAP_IRQ_DRAIN_AND_REARM | EXTGPU_CAP_IRQ_SHARED_NOTIFICATION | EXTGPU_CAP_CONFIGURABLE_DMA_BUDGET |
             EXTGPU_CAP_VM_DMA_SEGMENTS | EXTGPU_CAP_VM_DYNAMIC_DMA | EXTGPU_CAP_VM_DMA_CONSTRAINED |
@@ -3232,6 +3232,10 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
         if (!request || arguments->scalarInputCount != EXTGPU_DMA_BUDGET_WORDS || !request[1] ||
             !arguments->scalarOutput || arguments->scalarOutputCount < EXTGPU_DMA_BUDGET_WORDS)
             return kIOReturnBadArgument;
+        /* An explicit Hypervisor session can let the mapper admit DMA without
+         * a software byte ceiling. The arithmetic and region guards still apply. */
+        if (request[1] == EXTGPU_DMA_BUDGET_MAPPER_ONLY && !ready_hypervisor_client_entitled(this))
+            return kIOReturnNotPermitted;
         ReadyProviderLock lock(&ownedDriver->ivars->stateLock);
         const auto owner = ready_owner_status_locked(this, ownedDriver, request[0]);
         if (owner != kIOReturnSuccess) return owner;
@@ -3279,8 +3283,8 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
         if (!arguments->scalarInput || arguments->scalarInputCount != 1) return kIOReturnBadArgument;
         return ready_release_owner(this, ownedDriver, arguments->scalarInput[0]);
     }
-    if (selector == EXTGPU_SELECTOR_RESTORE_VEGA_BARS)
-        return ready_restore_vega_bars(this, ownedDriver, arguments);
+    if (selector == EXTGPU_SELECTOR_RESTORE_BARS)
+        return ready_restore_bars(this, ownedDriver, arguments);
     if (selector == EXTGPU_SELECTOR_BAR_WORDS) {
         ivars->startupDMARequest = {};
         return vfio_user_bar_words(this, ownedDriver, arguments);
@@ -3541,26 +3545,32 @@ void IMPL(VFIOUserPCIDriverUserClient, DeliverVector)
 {
     auto *state = ivars;
     if (!state) return;
-    ReadyProviderLock irqLock(&state->irqLock);
-    if (!state->interruptsSetUp) return;
-    const auto *vector = static_cast<const uint32_t *>(action->GetReference());
-    if (!vector || *vector >= state->numInterrupts) return;
+    OSAction *completion = nullptr;
+    {
+        ReadyProviderLock irqLock(&state->irqLock);
+        if (!state->interruptsSetUp) return;
+        const auto *vector = static_cast<const uint32_t *>(action->GetReference());
+        if (!vector || *vector >= state->numInterrupts) return;
 
-    const unsigned word = *vector >> 6;
-    const uint64_t bit = UINT64_C(1) << (*vector & 63);
-    const uint64_t enabled = __atomic_load_n(&state->irqEnabled[word], __ATOMIC_ACQUIRE);
-    if (!(enabled & bit)) return;
-    if (state->irqPersistent) {
-        if (openpci_irq_publish(state->irqMailbox, word, bit)) {
+        const unsigned word = *vector >> 6;
+        const uint64_t bit = UINT64_C(1) << (*vector & 63);
+        const uint64_t enabled = __atomic_load_n(&state->irqEnabled[word], __ATOMIC_ACQUIRE);
+        if (!(enabled & bit)) return;
+        if (state->irqPersistent) {
+            if (!openpci_irq_publish(state->irqMailbox, word, bit)) return;
             arm_mmio_for_shared_irq(this, state);
-            AsyncCompletion(state->pendingInterruptNotify, kIOReturnSuccess, nullptr, 0);
+            completion = state->pendingInterruptNotify;
+            completion->retain();
+        } else {
+            __atomic_fetch_or(&state->irqPending[word], bit, __ATOMIC_RELEASE);
+            completion = state->pendingInterruptNotify;
+            state->pendingInterruptNotify = nullptr;
         }
-        return;
     }
-    __atomic_fetch_or(&state->irqPending[word], bit, __ATOMIC_RELEASE);
 
-    if (auto *completion = state->pendingInterruptNotify) {
-        state->pendingInterruptNotify = nullptr;
+    // Cancel drains this callback before retirement can acknowledge the IRQ
+    // source. Keep the action alive while sending the notification unlocked.
+    if (completion) {
         AsyncCompletion(completion, kIOReturnSuccess, nullptr, 0);
         completion->release();
     }

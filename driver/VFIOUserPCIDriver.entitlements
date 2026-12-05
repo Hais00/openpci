@@ -13,22 +13,14 @@
 		<dict>
 			<key>IOPCIClassMatch</key>
 			<string>0x04030000&amp;0xffffff00</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0xaaf81002</string>
 		</dict>
 		<dict>
 			<key>IOPCIClassMatch</key>
-			<string>0x04030000&amp;0xffffff00</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0x1aef10de</string>
-		</dict>
-		<dict>
-			<key>IOPCIClassMatch</key>
-			<string>0x04030000&amp;0xffffff00</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0xaaf01002</string>
+			<string>0x06040000&amp;0xffff0000</string>
 		</dict>
 	</array>
+	<key>com.apple.developer.driverkit.transport.pci.bridge</key>
+	<true/>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 </dict>
