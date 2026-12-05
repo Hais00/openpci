@@ -74,16 +74,18 @@ private final class DriverCommand: NSObject, OSSystemExtensionRequestDelegate {
 struct OpenPCIEntry {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        if args == ["--help"] {
+        switch args {
+        case []:
+            OpenPCIApp.main()
+        case ["--help"]:
             print("OpenPCI [--activate-driver | --deactivate-driver | --help]")
-            print("No arguments opens the GUI. Driver commands require explicit invocation.")
-            return
-        }
-        if args == ["--activate-driver"] || args == ["--deactivate-driver"] {
+            print("Launch without arguments to open the control panel.")
+        case ["--activate-driver"], ["--deactivate-driver"]:
             let command = DriverCommand(activate: args[0] == "--activate-driver")
-            let result = withExtendedLifetime(command) { command.run() }
-            exit(result)
+            exit(withExtendedLifetime(command) { command.run() })
+        default:
+            fputs("Usage: OpenPCI [--activate-driver | --deactivate-driver | --help]\n", stderr)
+            exit(2)
         }
-        OpenPCIApp.main()
     }
 }

@@ -29,6 +29,9 @@ the same marketing version and build number in the installer and the DEXT.
 
 The ZIP contains the development-signed `OpenPCI.app`. Ready verifies the
 GitHub asset digest and requests activation only after the user accepts.
+Opening `OpenPCI.app` normally shows an English control panel with
+**Install** and **Uninstall**. Ready invokes the command-line activation
+entry point, so the control panel stays closed.
 Ready’s development installer is gated on SIP being disabled. macOS still
 controls whether the activation completes or requires approval.
 
