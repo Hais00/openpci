@@ -68,6 +68,10 @@ def main():
     parser.add_argument('--release-tag', help='Set the app and DEXT versions from vMAJOR.MINOR.BUILD')
     parser.add_argument('--allow-any-userclient-variant', action='store_true',
                         help='Select third-party entitlement variant; normal deployment still requires Apple approval')
+    parser.add_argument('--trusted-client-team',
+                        help='Apple team ID whose development-signed clients may open the driver '
+                             '(com.apple.security.hypervisor plus that team identifier; the direct-BAR '
+                             'challenge signature is still required)')
     parser.add_argument('--team-id')
     parser.add_argument('--identity')
     parser.add_argument('--app-profile')
@@ -120,6 +124,10 @@ def main():
         command += [f'MARKETING_VERSION={major}.{minor}', f'CURRENT_PROJECT_VERSION={build}']
     if args.allow_any_userclient_variant:
         command += ['READY_DRIVER_ENTITLEMENTS=driver/VFIOUserPCIDriver.third-party.entitlements']
+    if args.trusted_client_team:
+        if not re.fullmatch(r'[A-Z0-9]{10}', args.trusted_client_team):
+            parser.error('--trusted-client-team must be a 10-character Apple team ID')
+        command += ['GCC_PREPROCESSOR_DEFINITIONS=$(inherited) OPENPCI_TRUSTED_CLIENT_TEAM=' + args.trusted_client_team]
     if args.unsigned_build or args.development_build:
         command += ['CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO']
     else:

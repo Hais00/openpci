@@ -36,7 +36,8 @@ constexpr bool is_group_release_selector(uint64_t selector)
 {
     return selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP ||
         selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_ALIAS_35 ||
-        selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_ALIAS_37;
+        selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_ALIAS_37 ||
+        selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_QUIESCE;
 }
 
 /* Each receipt number reads the release that used the matching number. */

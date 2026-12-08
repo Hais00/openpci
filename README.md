@@ -27,6 +27,19 @@ Ready checks this repository’s Releases page for a published
 the corresponding tag with `tools/build_release.py`. The tag sets and verifies
 the same marketing version and build number in the installer and the DEXT.
 
+```sh
+python3 tools/build_release.py v1.30.92 --build-root /path/to/new/directory \
+  --trusted-client-team TEAMID
+```
+
+Release builds use the third-party entitlement variant, so a client without a
+`userclient-access` entitlement can open the driver. `--trusted-client-team`
+admits clients signed with that Apple team's development profile and the
+hypervisor entitlement, such as Ready's in-process engine (a Windows-layout
+process whose profile grants cross-architecture support and so cannot carry
+`userclient-access`). Every such client still has to answer the direct-BAR
+challenge with Ready's signing key.
+
 The ZIP contains the development-signed `OpenPCI.app`. Ready verifies the
 GitHub asset digest and requests activation only after the user accepts.
 Opening `OpenPCI.app` normally shows an English control panel with

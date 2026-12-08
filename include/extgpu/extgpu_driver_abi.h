@@ -66,6 +66,8 @@ enum {
  EXTGPU_SELECTOR_VM_GROUP_PREFLIGHT=49,
  EXTGPU_SELECTOR_ARM_SURPRISE_REMOVAL=50, EXTGPU_SELECTOR_RELEASE_SURPRISE_REMOVAL=51,
  EXTGPU_SELECTOR_REGISTER_VM_DMA_CONSTRAINED=52,
+ /* Group release without a bus reset (see EXTGPU_CAP_GROUP_QUIESCE_RELEASE). */
+ EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_QUIESCE=53,
 };
 #define EXTGPU_SELECTOR_SET_DMA_ADDRESS_BITS EXTGPU_SELECTOR_SET_DMA_MASK
 enum {
@@ -131,6 +133,13 @@ enum {
 /* RESTORE_BARS reprograms every memory BAR of the function from the
  * kernel's own assignments, with sizes and types read from the device. */
 #define EXTGPU_CAP_ASSIGNED_BAR_RESTORE (UINT64_C(1)<<44)
+/* WARM_RELEASE_VM_GROUP_QUIESCE: the topology group release (same request,
+ * reply and checks) without the secondary bus reset. Both functions end with
+ * bus mastering off, every DMA region retired and interrupts retired, so the
+ * device cannot reach host memory; its internal state is left to the next
+ * owner's driver. For GPUs whose link does not survive a bus reset once
+ * initialized (AMD Vega). The function is not marked trusted-quiescent. */
+#define EXTGPU_CAP_GROUP_QUIESCE_RELEASE (UINT64_C(1)<<45)
 #define EXTGPU_DMA_BUDGET_MAPPER_ONLY UINT64_MAX
 #define EXTGPU_DMA_BUDGET_MINIMUM_MINOR UINT64_C(19)
 #define EXTGPU_VM_DMA_MINIMUM_MINOR UINT64_C(20)

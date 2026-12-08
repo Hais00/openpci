@@ -85,9 +85,18 @@ int main()
     CHECK(alias.advance(Ledger::dma_retired) && alias.advance(Ledger::closed));
     CHECK(alias.has_group_release_receipt(key, scope, EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_ALIAS_37));
     CHECK(!alias.has_group_release_receipt(key, scope, group));
+    // The quiesced release (no bus reset) keeps the same ledger and its own receipt.
+    Ledger quiesced{};
+    CHECK(quiesced.begin(key, scope.display, scope, EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_QUIESCE));
+    CHECK(quiesced.advance(Ledger::quiescing) && quiesced.advance(Ledger::draining) && quiesced.arm_reset(true));
+    CHECK(quiesced.advance(Ledger::reset_returned) && quiesced.advance(Ledger::reset_verified));
+    CHECK(quiesced.advance(Ledger::dma_retired) && quiesced.advance(Ledger::closed));
+    CHECK(quiesced.has_group_release_receipt(key, scope, EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_QUIESCE));
+    CHECK(!quiesced.has_group_release_receipt(key, scope, group));
     for (uint64_t selector = 0; selector < 64; ++selector) {
         const bool release = selector == group || selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_ALIAS_35 ||
-            selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_ALIAS_37;
+            selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_ALIAS_37 ||
+            selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_QUIESCE;
         CHECK(extgpu_driver::is_group_release_selector(selector) == release);
     }
     CHECK(extgpu_driver::group_release_for_receipt(EXTGPU_SELECTOR_GROUP_RELEASE_RECEIPT) == group);

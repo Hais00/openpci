@@ -818,6 +818,40 @@ static kern_return_t vfio_user_config_write(VFIOUserPCIDriverUserClient *client,
     auto *pci = vfio_user_get_pci_device(driver);
     if (!pci) return kIOReturnUnsupported;
 
+    /* NVIDIA's driver reads the GPU's GID (its UUID) through the device's
+     * vendor-specific PBI mailbox capability. Admit only that read transaction,
+     * only on an NVIDIA function whose capability sits where the mailbox is,
+     * and only for the already signed direct-BAR owner. Other PCI configuration
+     * remains host-owned. */
+    if (width == 4 && (offset == 0xb8 || offset == 0xbc || offset == 0xc4)) {
+        if (!client->ivars->authFullVM) return kIOReturnNotPermitted;
+        uint32_t identity = UINT32_MAX;
+        uint8_t capability = UINT8_MAX, length = UINT8_MAX, enabled = UINT8_MAX;
+        pci->ConfigurationRead32(0x00, &identity);
+        pci->ConfigurationRead8(0xb4, &capability);
+        pci->ConfigurationRead8(0xb6, &length);
+        pci->ConfigurationRead8(0xb7, &enabled);
+        if ((identity & 0xffff) != 0x10de || capability != 0x09 ||
+            length != 0x14 || enabled != 0x01)
+            return kIOReturnNotPermitted;
+        uint32_t mutex = UINT32_MAX;
+        pci->ConfigurationRead32(0xc4, &mutex);
+        if (mutex == UINT32_MAX) return kIOReturnNotReady;
+        const bool acquire = offset == 0xc4 && value == 0x15 && mutex == 0;
+        const bool release = offset == 0xc4 && value == 0 && mutex == 0x15;
+        const bool data = offset == 0xbc && mutex == 0x15 && (value == 0 || value == 0x80);
+        const bool capability_query = offset == 0xb8 && mutex == 0x15 &&
+            value == UINT32_C(0x80100000);
+        const bool gid_query = offset == 0xb8 && mutex == 0x15 &&
+            (value & ~UINT32_C(0x000f0000)) == UINT32_C(0x8b100000) &&
+            ((value >> 16) & 0x0f) < 4;
+        if (!acquire && !release && !data && !capability_query && !gid_query)
+            return kIOReturnNotPermitted;
+        client->ivars->hardwareMutated = true;
+        pci->ConfigurationWrite32(static_cast<uint32_t>(offset), static_cast<uint32_t>(value));
+        return kIOReturnSuccess;
+    }
+
     constexpr uint64_t commandOffset = 4;
     constexpr uint16_t clientCommandBits = 0x0006; // Memory Space and Bus Master.
     if (offset < commandOffset || offset + width > commandOffset + 2)
@@ -2436,7 +2470,8 @@ static bool ready_hypervisor_client_entitled(VFIOUserPCIDriverUserClient *client
     }
     auto *access = OSDynamicCast(OSArray, entitlements->getObject("com.apple.developer.driverkit.userclient-access"));
     bool allowed = false;
-    if (access && entitlements->getObject("com.apple.security.hypervisor") == kOSBooleanTrue) {
+    const bool hypervisor = entitlements->getObject("com.apple.security.hypervisor") == kOSBooleanTrue;
+    if (access && hypervisor) {
         for (unsigned i = 0; i < access->getCount(); ++i) {
             auto *name = OSDynamicCast(OSString, access->getObject(i));
             if (name && name->isEqualTo(EXTGPU_DRIVER_BUNDLE_ID)) {
@@ -2445,6 +2480,19 @@ static bool ready_hypervisor_client_entitled(VFIOUserPCIDriverUserClient *client
             }
         }
     }
+#ifdef OPENPCI_TRUSTED_CLIENT_TEAM
+    /* A client signed with a provisioning profile of this driver's own team.
+     * Such a client cannot also carry userclient-access unless its profile
+     * grants it (macOS rejects the launch), e.g. a Windows-layout host whose
+     * profile grants cross-architecture support. The direct-BAR challenge
+     * signature is still required on top of this. */
+    if (!allowed && hypervisor) {
+        auto *team = OSDynamicCast(OSString, entitlements->getObject("com.apple.developer.team-identifier"));
+#define OPENPCI_STRINGIFY_(x) #x
+#define OPENPCI_STRINGIFY(x) OPENPCI_STRINGIFY_(x)
+        allowed = team && team->isEqualTo(OPENPCI_STRINGIFY(OPENPCI_TRUSTED_CLIENT_TEAM));
+    }
+#endif
     entitlements->release();
     return allowed;
 }
@@ -2835,6 +2883,19 @@ static kern_return_t ready_issue_drained_reset(VFIOUserPCIDriverUserClient *clie
     if (ledger.selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_FLR)
         return reset_when_quiet(kIOPCIDeviceResetTypeFunctionReset);
     auto *audio = state->warmAudioOwner;
+    if (ledger.selector == EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_QUIESCE) {
+        /* No bus reset: both functions must already be quiet (bus mastering
+         * off since the quiescing phase); the release then retires DMA. */
+        if (!audio || !audio->ivars) return kIOReturnNotAttached;
+        ReadyProviderLock companion(&audio->ivars->stateLock);
+        if (audio->ivars->stopping || !audio->ivars->resetCompanionInUse) return kIOReturnNotAttached;
+        if (!ready_post_reset_quiet(vfio_user_get_pci_device(audio), ledger.group_scope.audio,
+                                    ledger.companion_pci_identifier) ||
+            !ledger.arm_reset(ready_post_reset_quiet(pci, ledger.pci_registry, ledger.pci_identifier)))
+            return kIOReturnNotReady;
+        os_log(OS_LOG_DEFAULT, "extgpu: quiesced group release, no bus reset issued");
+        return ledger.advance(Ledger::reset_returned) ? kIOReturnSuccess : kIOReturnError;
+    }
     if (!audio || !audio->ivars) return kIOReturnNotAttached;
     ReadyProviderLock companion(&audio->ivars->stateLock);
     if (audio->ivars->stopping || !audio->ivars->resetCompanionInUse)
@@ -2885,7 +2946,8 @@ static kern_return_t ready_warm_release_vm(VFIOUserPCIDriverUserClient *client,
             const bool eligible = perst_probe ?
                 state->claimPristine && !state->hardwareMutated && !state->everPreparedDMA &&
                     !state->barMappingIssued && ready_cold_regions_empty(state) : no_dma ?
-                !state->dmaRequested && !state->everPreparedDMA && !state->barMappingIssued &&
+                !state->dmaRequested && !state->everPreparedDMA &&
+                    (!state->barMappingIssued || state->authBarRetired) &&
                     ready_cold_regions_empty(state) :
                 (startup && ready_cold_regions_empty(state)) || ready_vm_window_matches(state, key, !startup);
             if (state->coldPrepared || state->coldFrozen || !eligible ||
@@ -2970,7 +3032,8 @@ static kern_return_t ready_warm_release_vm(VFIOUserPCIDriverUserClient *client,
                 audio->release();
             }
             ready_close_claim_locked(client, driver, pci,
-                                     !perst_probe || ledger.perst_outcome == EXTGPU_GROUP_WARM_RESET_ISSUED);
+                                     selector != EXTGPU_SELECTOR_WARM_RELEASE_VM_GROUP_QUIESCE &&
+                                     (!perst_probe || ledger.perst_outcome == EXTGPU_GROUP_WARM_RESET_ISSUED));
             if (!ledger.advance(Ledger::closed)) return kIOReturnError;
         }
     }
@@ -3183,7 +3246,7 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
             EXTGPU_CAP_VM_FLR_PREFLIGHT | EXTGPU_CAP_RESTORE_BARS | EXTGPU_CAP_BAR_WORDS |
             EXTGPU_CAP_GROUP_RELEASE_RECEIPT | EXTGPU_CAP_WARM_VM_STARTUP_RELEASE |
             EXTGPU_CAP_WARM_VM_GROUP_RELEASE_ALIAS_35 | EXTGPU_CAP_WARM_VM_GROUP_RELEASE_ALIAS_37 |
-            EXTGPU_CAP_TOPOLOGY_GROUP_RELEASE | EXTGPU_CAP_ASSIGNED_BAR_RESTORE |
+            EXTGPU_CAP_TOPOLOGY_GROUP_RELEASE | EXTGPU_CAP_ASSIGNED_BAR_RESTORE | EXTGPU_CAP_GROUP_QUIESCE_RELEASE |
             EXTGPU_CAP_PREFETCHABLE_BAR_WORDS | EXTGPU_CAP_WARM_VM_NO_DMA_RELEASE | EXTGPU_CAP_MMIO_WINDOW |
             EXTGPU_CAP_IRQ_DRAIN_AND_REARM | EXTGPU_CAP_IRQ_SHARED_NOTIFICATION | EXTGPU_CAP_CONFIGURABLE_DMA_BUDGET |
             EXTGPU_CAP_VM_DMA_SEGMENTS | EXTGPU_CAP_VM_DYNAMIC_DMA | EXTGPU_CAP_VM_DMA_CONSTRAINED |
