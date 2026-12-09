@@ -48,6 +48,22 @@ entry point, so the control panel stays closed.
 Ready’s development installer is gated on SIP being disabled. macOS still
 controls whether the activation completes or requires approval.
 
+## When the owner goes away
+
+A client that ends while it still holds a function (its process died, or it
+closed the connection without a release) no longer leaves that function
+quarantined until the enclosure is power-cycled. While the PCI provider is
+alive, the driver ends the ownership itself, in the order every warm release
+uses: bus mastering off, interrupt sources drained, a function reset where the
+device advertises one, the function proven quiet, every DMA region retired,
+the claim closed. The generation changes and the next client can claim the
+function at once (capability bit 46, `EXTGPU_CAP_OWNER_LOSS_RELEASE`).
+
+The function is still quarantined when one of those steps cannot be proven,
+during a cold or surprise removal session, and when an explicit release was
+already under way. A device without a function reset is released quiet but not
+reset: its internal state is left to the next owner's driver.
+
 ## Driver contract tests
 
 Use CMake 3.24 or newer.

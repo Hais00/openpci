@@ -140,6 +140,16 @@ enum {
  * owner's driver. For GPUs whose link does not survive a bus reset once
  * initialized (AMD Vega). The function is not marked trusted-quiescent. */
 #define EXTGPU_CAP_GROUP_QUIESCE_RELEASE (UINT64_C(1)<<45)
+/* A connection that ends while it still holds the claim (its process died,
+ * or it closed without a release) no longer leaves the function quarantined:
+ * the driver turns bus mastering off, drains the interrupt sources, resets
+ * the function where the device advertises a function reset, proves it quiet,
+ * retires every DMA region and closes the claim. The generation changes, so
+ * requery. The function stays quarantined only when one of those steps cannot
+ * be proven, during a cold or surprise removal session, or when an explicit
+ * release was already under way. Without a function reset the function is not
+ * marked trusted-quiescent and its internal state is left to the next owner. */
+#define EXTGPU_CAP_OWNER_LOSS_RELEASE (UINT64_C(1)<<46)
 #define EXTGPU_DMA_BUDGET_MAPPER_ONLY UINT64_MAX
 #define EXTGPU_DMA_BUDGET_MINIMUM_MINOR UINT64_C(19)
 #define EXTGPU_VM_DMA_MINIMUM_MINOR UINT64_C(20)

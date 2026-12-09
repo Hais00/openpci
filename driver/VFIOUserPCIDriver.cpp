@@ -41,6 +41,7 @@ int cced25519_verify(const ccdigest_info *, size_t, const void *, const uint8_t[
 #include "MMIOBoundsCache.hpp"
 #include "ColdRemovalLedger.hpp"
 #include "WarmVMRelease.hpp"
+#include "OwnerLossRelease.hpp"
 #include "BarAssignments.hpp"
 #include "LinkPolicy.hpp"
 #include "privateRecoveryBrokerSupport.hpp"
@@ -1522,6 +1523,7 @@ kern_return_t IMPL(VFIOUserPCIDriverUserClient, Start)
 }
 
 static void vfio_user_release_all_interrupts(VFIOUserPCIDriverUserClient *);
+static bool ready_release_lost_owner(VFIOUserPCIDriverUserClient *, VFIOUserPCIDriver *);
 
 kern_return_t
 IMPL(VFIOUserPCIDriverUserClient, Stop)
@@ -1573,8 +1575,16 @@ IMPL(VFIOUserPCIDriverUserClient, Stop)
         } else {
             preserve = state->claimed && !state->ownerReleased;
             if (preserve) {
+                /* The connection ended with the function still claimed: the
+                 * owner's process died or closed without a release. While the
+                 * provider is alive the driver ends that ownership itself. */
+                auto *driver = OSDynamicCast(VFIOUserPCIDriver, provider);
+                if (driver && driver->ivars && ready_release_lost_owner(this, driver)) preserve = false;
+            }
+            if (preserve) {
                 // DriverKit can invoke Stop after the PCI provider's access
-                // state has already been torn down. Retain the unacknowledged
+                // state has already been torn down, and the release above may
+                // have stopped at an unproven step. Retain the unacknowledged
                 // owner without issuing Close, config access or completion.
                 auto *driver = OSDynamicCast(VFIOUserPCIDriver, provider);
                 if (driver && driver->ivars) {
@@ -2827,6 +2837,126 @@ static kern_return_t ready_disable_original_master(IOPCIDevice *pci, uint64_t ex
     return ready_cold_disable_bus_master(pci) == kIOReturnSuccess ? kIOReturnSuccess : kIOReturnNotReady;
 }
 
+/* ---- owner-loss release: see OwnerLossRelease.hpp ---- */
+template <typename Ready>
+static bool ready_wait_until(unsigned limit_ms, Ready ready)
+{
+    for (unsigned waited_ms = 0;; waited_ms += 10) {
+        if (ready()) return true;
+        if (waited_ms >= limit_ms) return false;
+        IOSleep(10);
+    }
+}
+
+/* 1: every source was cancelled and its completion ran; 0: completions are
+ * still running; -1: a cancellation failed and its source stays unproven. */
+static int ready_lost_owner_irq_state(VFIOUserPCIDriverUserClient_IVars *state)
+{
+    ReadyProviderLock irq(&state->irqLock);
+    if (state->irqCancelFailure != kIOReturnSuccess) return -1;
+    if (state->irqCancelRemaining || __atomic_load_n(&state->irqCancelPending, __ATOMIC_ACQUIRE) != 0) return 0;
+    for (uint32_t i = 0; i < maxInterruptVectors; ++i) {
+        if (state->interruptSources[i] != nullptr) return 0;
+    }
+    return 1;
+}
+
+/* Called from the connection's Stop with its operation lock held, for a
+ * connection that still holds the claim. True: the function is quiet, its DMA
+ * is retired and the claim is closed, so the next client may claim it. False:
+ * a step could not be proven and the caller quarantines the function.
+ *
+ * BAR views the client mapped belong to its connection and end with it; the
+ * signed retirement a live owner sends has no sender here. */
+static bool ready_release_lost_owner(VFIOUserPCIDriverUserClient *client, VFIOUserPCIDriver *driver)
+{
+    using Ledger = extgpu_driver::OwnerLossRelease;
+    auto *state = client->ivars;
+    auto *device = driver->ivars;
+    IOPCIDevice *pci = vfio_user_get_pci_device(driver);
+    Ledger ledger{};
+    uint64_t registry = 0;
+    uint32_t pci_id = UINT32_MAX;
+    const auto stopped = [&](const char *step, kern_return_t status) {
+        os_log(OS_LOG_DEFAULT, "extgpu: owner-loss release stopped at %{public}s (%#x, phase %u); function quarantined",
+               step, status, static_cast<unsigned>(ledger.phase));
+        return false;
+    };
+    const auto quiet = [&] { return ready_post_reset_quiet(pci, registry, pci_id); };
+
+    {
+        ReadyProviderLock provider(&device->stateLock);
+        const extgpu_driver::OwnerLossFacts facts = {
+            device->stopping, device->quarantined,
+            state->claimed && device->providerClaimed && device->openerClient == client &&
+                device->providerClaimRefs == 1,
+            state->coldPrepared || state->coldFrozen || state->surpriseArmed,
+            state->warmVMRelease.phase != extgpu_driver::WarmVMRelease::idle,
+            state->warmAudioOwner != nullptr,
+            state->dmaRetirementFailuresPending != 0 || state->dmaBufferRetirementFailed,
+            ready_lost_owner_irq_state(state) < 0};
+        if (!pci || !extgpu_driver::owner_loss_release_eligible(facts))
+            return stopped("eligibility", kIOReturnNotPermitted);
+        auto status = ready_require_reachable(pci);
+        if (status != kIOReturnSuccess) return stopped("reachability", status);
+        pci->ConfigurationRead32(0x00, &pci_id);
+        if (pci_id == UINT32_MAX || !(pci_id & 0xffff) ||
+            pci->GetRegistryEntryID(&registry) != kIOReturnSuccess || !registry)
+            return stopped("identity", kIOReturnNotAttached);
+        os_log(OS_LOG_DEFAULT,
+               "extgpu: owner connection ended with function %#llx claimed (bar views %d, dma regions %llu); releasing it",
+               registry, state->barMappingIssued, static_cast<unsigned long long>(state->activeDMARegionCount));
+        status = ready_disable_original_master(pci, registry, pci_id);
+        if (!ledger.master_off(status == kIOReturnSuccess)) return stopped("bus master disable", status);
+        ready_clear_bar_cache_locked(driver);
+    }
+
+    /* Completions run on the interrupt queue, not on this one. */
+    vfio_user_release_all_interrupts(client);
+    int irq = 0;
+    ready_wait_until(3000, [&] { irq = ready_lost_owner_irq_state(state); return irq != 0; });
+    if (!ledger.interrupts_off(irq > 0)) return stopped("interrupt drain", irq < 0 ? kIOReturnError : kIOReturnTimeout);
+
+    {
+        ReadyProviderLock provider(&device->stateLock);
+        if (device->stopping || !device->providerClaimed || device->openerClient != client)
+            return stopped("provider", kIOReturnNotAttached);
+        bool advertised = false;
+        const auto eligibility = ready_flr_advertised(pci, &advertised);
+        if (eligibility != kIOReturnSuccess) return stopped("reset capability", eligibility);
+        if (advertised) {
+            if (!ledger.arm_reset(ready_wait_until(1000, quiet))) return stopped("quiet before reset", kIOReturnNotReady);
+            const auto reset = pci->Reset(kIOPCIDeviceResetTypeFunctionReset, kIOPCIDeviceResetOptionNone);
+            if (!ledger.reset_returned(reset == kIOReturnSuccess)) return stopped("function reset", reset);
+        }
+        if (!ledger.verified_quiet(ready_wait_until(1000, quiet))) return stopped("quiet", kIOReturnNotReady);
+    }
+
+    /* The device can no longer reach host memory: every mapping may go, also
+     * when one of them fails (that one keeps the function quarantined). */
+    bool retired = ledger.may_retire_dma();
+    if (retired && state->clientDMARegions) {
+        for (uint32_t i = 0; i < EXTGPU_MAX_DMA_REGIONS; ++i) {
+            auto &region = state->clientDMARegions[i];
+            if (region.command) retired = retire_registration(*state, region) == kIOReturnSuccess && retired;
+            else if (region.memory) retired = false;
+        }
+    }
+    if (retired) retired = vfio_user_release_dma_buffer(client) == kIOReturnSuccess && ready_cold_regions_empty(state);
+    if (!ledger.dma_released(retired)) return stopped("DMA retirement", kIOReturnError);
+
+    {
+        ReadyProviderLock provider(&device->stateLock);
+        if (device->stopping || !device->providerClaimed || device->openerClient != client || !ledger.may_close())
+            return stopped("close", kIOReturnNotAttached);
+        ready_close_claim_locked(client, driver, pci, ledger.reset_done);
+        ledger.close();
+        os_log(OS_LOG_DEFAULT, "extgpu: owner-loss release closed function %#llx (function reset %d); generation %llu",
+               registry, ledger.reset_done, static_cast<unsigned long long>(device->generation));
+    }
+    return true;
+}
+
 static kern_return_t ready_quiesce_warm_owners(VFIOUserPCIDriverUserClient *client,
                                                VFIOUserPCIDriver *driver, IOPCIDevice *pci)
 {
@@ -3254,7 +3384,7 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
             EXTGPU_CAP_MMIO_RING | EXTGPU_CAP_MMIO_RING_POLL | EXTGPU_CAP_MMIO_RING_ADAPTIVE |
             EXTGPU_CAP_MMIO_RING_IRQ_ARM | EXTGPU_CAP_MMIO_RING_EVENT |
             EXTGPU_CAP_MMIO_RING_GROUPED_STORES | EXTGPU_CAP_VM_GROUP_PREFLIGHT |
-            EXTGPU_CAP_SURPRISE_REMOVAL;
+            EXTGPU_CAP_SURPRISE_REMOVAL | EXTGPU_CAP_OWNER_LOSS_RELEASE;
         if (ownedDriver->ivars->quarantined || ivars->dmaRetirementFailuresPending != 0 || ivars->irqCancelFailure != kIOReturnSuccess) features |= EXTGPU_STATE_QUARANTINED;
         const uint64_t result[8] = {EXTGPU_PROTOCOL_MAJOR, EXTGPU_PROTOCOL_MINOR, ownedDriver->ivars->generation,
             features, EXTGPU_MAX_DMA_REGIONS, ivars->dmaByteBudget, EXTGPU_MAX_RETURNED_SEGMENTS, EXTGPU_PROTOCOL_FINGERPRINT};

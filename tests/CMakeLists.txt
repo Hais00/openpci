@@ -66,6 +66,17 @@ if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "arm64" IN_LIST CMAKE_OSX_ARCHIT
   set_tests_properties(driver-shared-dma-retirement-rosetta PROPERTIES TIMEOUT 20)
 endif()
 
+add_executable(extgpu-driver-owner-loss-release driver_owner_loss_release.cpp)
+target_include_directories(extgpu-driver-owner-loss-release PRIVATE "${PROJECT_SOURCE_DIR}/driver")
+target_compile_options(extgpu-driver-owner-loss-release PRIVATE -Wall -Wextra -Werror -pedantic-errors)
+add_test(NAME driver-owner-loss-release-policy COMMAND extgpu-driver-owner-loss-release)
+set_tests_properties(driver-owner-loss-release-policy PROPERTIES TIMEOUT 20)
+if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "arm64" IN_LIST CMAKE_OSX_ARCHITECTURES)
+  add_test(NAME driver-owner-loss-release-rosetta
+    COMMAND /usr/bin/arch -x86_64 $<TARGET_FILE:extgpu-driver-owner-loss-release>)
+  set_tests_properties(driver-owner-loss-release-rosetta PROPERTIES TIMEOUT 20)
+endif()
+
 add_executable(extgpu-driver-ownership-recovery driver_ownership_recovery.cpp)
 target_include_directories(extgpu-driver-ownership-recovery PRIVATE
   "${PROJECT_SOURCE_DIR}/driver" "${PROJECT_SOURCE_DIR}/include")
