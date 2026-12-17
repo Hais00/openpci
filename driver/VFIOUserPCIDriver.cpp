@@ -35,8 +35,6 @@ int cced25519_verify(const ccdigest_info *, size_t, const void *, const uint8_t[
 #include <extgpu/private_irq_mailbox.h>
 #include "VFIOUserPCIDriver.h"
 #include "VFIOUserPCIDriverUserClient.h"
-#include "OpenPCIRenderClient.h"
-#include "RenderClients.hpp"
 #include "DMARetirement.hpp"
 #include "OwnershipRecovery.hpp"
 #include "IRQCancellation.hpp"
@@ -88,8 +86,6 @@ struct VFIOUserPCIDriver_IVars {
      * Unannounced host ReBAR/power transitions are not detected by this cache.
      */
     extgpu_driver::MMIOBoundsCache mmioBoundsCache;
-    // Managed under stateLock. Child connections never own this provider.
-    extgpu_driver::RenderClients render;
 };
 
 struct VFIOUserPCIDriverUserClient_IVars {
@@ -311,7 +307,6 @@ static VFIOUserPCIDriver *retain_reset_companion(uint64_t registry)
  */
 static void openpci_clear_bar_cache_locked(VFIOUserPCIDriver *driver)
 {
-    driver->ivars->render.drain();
     driver->ivars->mmioBoundsCache.clear();
     for (unsigned i = 0; i < 6; ++i) {
         if (driver->ivars->barDescCache[i] != nullptr) {
@@ -1473,14 +1468,12 @@ kern_return_t IMPL(VFIOUserPCIDriver, NewUserClient)
 {
     if (!connection) return kIOReturnBadArgument;
     *connection = nullptr;
-    const bool render = type == EXTGPU_RENDER_CONNECT_TYPE;
-    if ((!render && type) || !ivars || ivars->resetCompanion) return kIOReturnUnsupported;
+    if (type || !ivars || ivars->resetCompanion) return kIOReturnUnsupported;
 
     IOService *service = nullptr;
-    const auto status = Create(this, render ? "OpenPCIRenderClientProperties" : "OpenPCIUserClientProperties", &service);
+    const auto status = Create(this, "OpenPCIUserClientProperties", &service);
     auto *session = status == kIOReturnSuccess ? OSDynamicCast(IOUserClient, service) : nullptr;
-    if (!session || (render ? !OSDynamicCast(OpenPCIRenderClient, service)
-                            : !OSDynamicCast(VFIOUserPCIDriverUserClient, service))) {
+    if (!session) {
         OSSafeReleaseNULL(service);
         return status == kIOReturnSuccess ? kIOReturnUnsupported : status;
     }
@@ -1532,14 +1525,6 @@ kern_return_t IMPL(VFIOUserPCIDriverUserClient, Start)
 static void vfio_user_release_all_interrupts(VFIOUserPCIDriverUserClient *);
 static bool openpci_release_lost_owner(VFIOUserPCIDriverUserClient *, VFIOUserPCIDriver *);
 
-static void openpci_stop_renderers(VFIOUserPCIDriverUserClient *owner, IOService *provider)
-{
-    auto *driver = OSDynamicCast(VFIOUserPCIDriver, provider);
-    if (!driver || !driver->ivars) return;
-    ProviderLock device(&driver->ivars->stateLock);
-    if (driver->ivars->openerClient == owner) driver->ivars->render.drain();
-}
-
 kern_return_t
 IMPL(VFIOUserPCIDriverUserClient, Stop)
 {
@@ -1549,7 +1534,6 @@ IMPL(VFIOUserPCIDriverUserClient, Stop)
     bool frozenStop = false;
     {
         ProviderLock operation(&state->operationLock);
-        openpci_stop_renderers(this, provider);
         state->mmioWindow = nullptr;
         OSSafeReleaseNULL(state->mmioWindowMemory);
         if (state->mmioRing)
@@ -2523,8 +2507,6 @@ static bool openpci_hypervisor_client_entitled(VFIOUserPCIDriverUserClient *clie
     return allowed;
 }
 
-#include "RenderAccess.hpp"
-
 static bool openpci_reset_member(VFIOUserPCIDriver *driver, extgpu_driver::ResetFunction *out)
 {
     auto *pci = vfio_user_get_pci_device(driver);
@@ -3218,11 +3200,6 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
 
     if (ivars == nullptr) return kIOReturnNotAttached;
     ProviderLock operation(&ivars->operationLock);
-    // Serialize a terminal transition with all subordinate operations,
-    // including before an attempted reset that can fail part way through.
-    if (extgpu_driver::render_barrier_due(selector, ivars->claimed,
-                                          ivars->coldStopped || ivars->surpriseStopped))
-        openpci_stop_renderers(this, GetProvider());
     if (selector != EXTGPU_SELECTOR_MMIO_READ && selector != EXTGPU_SELECTOR_MMIO_WRITE &&
         selector != EXTGPU_SELECTOR_MMIO_WINDOW && selector != EXTGPU_SELECTOR_BAR_WORDS &&
         selector != EXTGPU_SELECTOR_MMIO_RING_KICK)
@@ -3407,7 +3384,7 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
             EXTGPU_CAP_MMIO_RING | EXTGPU_CAP_MMIO_RING_POLL | EXTGPU_CAP_MMIO_RING_ADAPTIVE |
             EXTGPU_CAP_MMIO_RING_IRQ_ARM | EXTGPU_CAP_MMIO_RING_EVENT |
             EXTGPU_CAP_MMIO_RING_GROUPED_STORES | EXTGPU_CAP_VM_GROUP_PREFLIGHT |
-            EXTGPU_CAP_SURPRISE_REMOVAL | EXTGPU_CAP_OWNER_LOSS_RELEASE | openpci_render_features;
+            EXTGPU_CAP_SURPRISE_REMOVAL | EXTGPU_CAP_OWNER_LOSS_RELEASE;
         if (ownedDriver->ivars->quarantined || ivars->dmaRetirementFailuresPending != 0 || ivars->irqCancelFailure != kIOReturnSuccess) features |= EXTGPU_STATE_QUARANTINED;
         const uint64_t result[8] = {EXTGPU_PROTOCOL_MAJOR, EXTGPU_PROTOCOL_MINOR, ownedDriver->ivars->generation,
             features, EXTGPU_MAX_DMA_REGIONS, ivars->dmaByteBudget, EXTGPU_MAX_RETURNED_SEGMENTS, EXTGPU_PROTOCOL_FINGERPRINT};
@@ -3415,8 +3392,6 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
         ivars->protocolNegotiated = true; ivars->negotiatedGeneration = ownedDriver->ivars->generation;
         return kIOReturnSuccess;
     }
-    if (selector >= EXTGPU_SELECTOR_RENDER_ENABLE && selector <= EXTGPU_SELECTOR_RENDER_DRAIN)
-        return openpci_render_owner(this, ownedDriver, selector, arguments);
     if (!ivars->protocolNegotiated || ivars->negotiatedGeneration != ownedDriver->ivars->generation) return kIOReturnNotPermitted;
     if (selector == EXTGPU_SELECTOR_VM_GROUP_PREFLIGHT)
         return openpci_group_preflight(this, ownedDriver, arguments);

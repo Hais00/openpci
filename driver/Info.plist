@@ -31,13 +31,6 @@
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>IOUserServerOneProcess</key>
 			<true/>
-			<key>OpenPCIRenderClientProperties</key>
-			<dict>
-				<key>IOClass</key>
-				<string>IOUserUserClient</string>
-				<key>IOUserClass</key>
-				<string>OpenPCIRenderClient</string>
-			</dict>
 			<key>OpenPCIUserClientProperties</key>
 			<dict>
 				<key>IOClass</key>

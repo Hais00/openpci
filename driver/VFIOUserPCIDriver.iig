@@ -9,9 +9,7 @@ class VFIOUserPCIDriver : public IOService {
 public:
     kern_return_t Start(IOService *provider) override;
 
-    // The display service exposes type zero for an owner and
-    // EXTGPU_RENDER_CONNECT_TYPE for a render client. Companions participate
-    // in reset and refuse every connection.
+    // The display service exposes type zero. Companions participate in reset.
     kern_return_t NewUserClient(uint32_t type, IOUserClient **connection) override;
 
     kern_return_t Stop(IOService *provider) override;

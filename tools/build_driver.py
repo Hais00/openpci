@@ -63,8 +63,6 @@ def main():
                       help='Ad-hoc local prototype build only; never activates or changes security settings')
     parser.add_argument('--driver-only', action='store_true',
                         help='Build only the isolated DEXT scheme, without the installer app')
-    parser.add_argument('--experimental-render-notify32', action='store_true',
-                        help='Let a render client issue one owner-authorized 32-bit register write; not tested on hardware')
     parser.add_argument('--plan', action='store_true', help='Print the build command without invoking Xcode')
     parser.add_argument('--build-root', type=Path)
     parser.add_argument('--release-tag', help='Set the app and DEXT versions from vMAJOR.MINOR.BUILD')
@@ -90,12 +88,10 @@ def main():
         parser.error('Builds require --build-root to select an explicit workspace with sufficient free space.')
     probes = [probe(c) for c in [
         ['xcode-select', '-p'], ['xcodebuild', '-version'],
-        ['xcrun', '--sdk', 'driverkit', '--show-sdk-path'], ['xcrun', '--find', 'iig']]]
-    profile_dirs = []
-    if not args.unsigned_build:
-        probes.append(probe(['security', 'find-identity', '-v', '-p', 'codesigning']))
-        profile_dirs = [Path.home() / 'Library/MobileDevice/Provisioning Profiles',
-                        Path.home() / 'Library/Developer/Xcode/UserData/Provisioning Profiles']
+        ['xcrun', '--sdk', 'driverkit', '--show-sdk-path'], ['xcrun', '--find', 'iig'],
+        ['security', 'find-identity', '-v', '-p', 'codesigning']]]
+    profile_dirs = [Path.home() / 'Library/MobileDevice/Provisioning Profiles',
+                    Path.home() / 'Library/Developer/Xcode/UserData/Provisioning Profiles']
     report = {'schema': 1, 'atUTC': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'scope': 'Tool/profile inventory only; no installation, activation or SDK download.',
               'tools': probes, 'profileDirectoryCounts': {str(p): len(list(p.glob('*'))) if p.is_dir() else 0 for p in profile_dirs},
@@ -103,8 +99,7 @@ def main():
                                           'dext': 'org.openpci.driver'},
               'freeBytesAtSource': shutil.disk_usage(ROOT).free, 'minimumFreeBytes': MIN_FREE,
               'compiled': False, 'signed': False, 'activated': False,
-              'driverOnly': args.driver_only, 'developmentAdHoc': args.development_build,
-              'experimentalRenderNotify32': args.experimental_render_notify32}
+              'driverOnly': args.driver_only, 'developmentAdHoc': args.development_build}
     report['toolchainReady'] = all(p['exitCode'] == 0 for p in probes[:4])
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     args.receipt.write_text(json.dumps(report, indent=2) + '\n')
@@ -129,15 +124,10 @@ def main():
         command += [f'MARKETING_VERSION={major}.{minor}', f'CURRENT_PROJECT_VERSION={build}']
     if args.allow_any_userclient_variant:
         command += ['OPENPCI_DRIVER_ENTITLEMENTS=driver/VFIOUserPCIDriver.third-party.entitlements']
-    definitions = []
-    if args.experimental_render_notify32:
-        definitions.append('OPENPCI_EXPERIMENTAL_RENDER_NOTIFY32=1')
     if args.trusted_client_team:
         if not re.fullmatch(r'[A-Z0-9]{10}', args.trusted_client_team):
             parser.error('--trusted-client-team must be a 10-character Apple team ID')
-        definitions.append('OPENPCI_TRUSTED_CLIENT_TEAM=' + args.trusted_client_team)
-    if definitions:
-        command += ['GCC_PREPROCESSOR_DEFINITIONS=$(inherited) ' + ' '.join(definitions)]
+        command += ['GCC_PREPROCESSOR_DEFINITIONS=$(inherited) OPENPCI_TRUSTED_CLIENT_TEAM=' + args.trusted_client_team]
     if args.unsigned_build or args.development_build:
         command += ['CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO']
     else:

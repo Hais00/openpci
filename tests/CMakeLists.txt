@@ -17,13 +17,6 @@ add_test(NAME driver-cold-removal-ledger-policy COMMAND extgpu-driver-cold-remov
 set_tests_properties(driver-cold-removal-ledger-policy PROPERTIES TIMEOUT 20)
 
 find_package(Threads REQUIRED)
-add_executable(openpci-render-clients driver_render_clients.cpp)
-target_include_directories(openpci-render-clients PRIVATE "${PROJECT_SOURCE_DIR}/driver" "${PROJECT_SOURCE_DIR}/include")
-target_compile_options(openpci-render-clients PRIVATE -Wall -Wextra -Werror -pedantic-errors)
-target_link_libraries(openpci-render-clients PRIVATE Threads::Threads)
-add_test(NAME driver-render-client-policy COMMAND openpci-render-clients)
-set_tests_properties(driver-render-client-policy PROPERTIES TIMEOUT 20)
-
 add_executable(extgpu-irq-mailbox-contract irq_mailbox_contract.c)
 target_include_directories(extgpu-irq-mailbox-contract PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_compile_options(extgpu-irq-mailbox-contract PRIVATE -Wall -Wextra -Werror -UNDEBUG)
