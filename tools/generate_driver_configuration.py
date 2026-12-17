@@ -49,6 +49,7 @@ def configuration(link_monitor=False):
 
     add_pci('OpenPCIExternalDisplay', None, DISPLAY_CLASS, {
         'OpenPCIUserClientProperties': user_client(DISPLAY_CLIENT),
+        'OpenPCIRenderClientProperties': user_client('OpenPCIRenderClient'),
     })
     # The HDA function of any tunneled GPU. The driver accepts only function 1,
     # and a group release still requires the exact display sibling.

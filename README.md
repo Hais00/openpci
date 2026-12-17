@@ -47,6 +47,7 @@ unsigned product cannot be activated. The other modes are:
 | `--development-build` | Ad-hoc signed app and extension for a development Mac |
 | `--signed-build` | Signed with `--team-id`, `--identity`, `--app-profile` and `--driver-profile` |
 | `--driver-only` | Builds the extension without the installer app |
+| `--experimental-render-notify32` | Adds an untested register write path for render clients. Off by default. |
 | `--plan` | Prints the Xcode command and stops |
 
 `--allow-any-userclient-variant` selects entitlements that let an application
@@ -86,6 +87,7 @@ client and calls numbered selectors. The public headers are:
 | [`private_mmio_window.h`](include/extgpu/private_mmio_window.h) | Shared request window for register access |
 | [`private_mmio_ring.h`](include/extgpu/private_mmio_ring.h) | Shared ring for register writes |
 | [`private_irq_mailbox.h`](include/extgpu/private_irq_mailbox.h) | Shared interrupt mailbox |
+| [`render_client.h`](include/extgpu/render_client.h) | Optional render client connections |
 
 A session normally goes through these steps:
 
@@ -105,6 +107,23 @@ pages require the `com.apple.security.hypervisor` entitlement. A client that
 maps BARs and later releases the function explicitly must also answer a
 one-time challenge, signed with the Ed25519 key whose public half is compiled
 into the driver.
+
+### Render client connections
+
+Protocol 1.31 adds optional connections for processes that work under the
+owner, described in [`render_client.h`](include/extgpu/render_client.h)
+(selectors 54 to 60, capability bit 47). The owner enables them and authorizes
+each one. Such a connection has no claim on the device, no BAR mapping and no
+DMA budget. It reports progress to the owner through a sequence number and can
+map a read-only status page. The driver revokes all of them before the owner
+releases, resets or reconfigures the device, and when the owner goes away.
+
+The build option `--experimental-render-notify32` also lets an authorized
+connection trigger one register write chosen by the owner (capability bit 48).
+It is off by default and not part of the published releases.
+
+These connections compile and pass the policy tests. They have not been tested
+on hardware. A client that does not enable them sees no change in behavior.
 
 ## Safety model
 
@@ -142,8 +161,8 @@ into the driver.
 
 ## Tests
 
-The tests exercise the driver's ownership, DMA, interrupt, recovery and shared
-memory policies on the CPU. They need no GPU and do not load the extension.
+The tests exercise the driver's ownership, DMA, interrupt, recovery, render
+client and shared memory policies on the CPU. They need no GPU and do not load the extension.
 
 ```sh
 cmake -S . -B build/tests
