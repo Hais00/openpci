@@ -156,24 +156,24 @@ static std::string body(const std::string &source,const std::string &name) {
 }
 static void actual_source_recovery_boundaries(const std::string &root) {
     auto source=read(root+"/driver/VFIOUserPCIDriver.cpp");
-    auto local=body(source,"kern_return_t ready_recovery_local_call(");
-    assert(local.find("ready_cold_begin_reply(")==std::string::npos);
+    auto local=body(source,"kern_return_t openpci_recovery_local_call(");
+    assert(local.find("openpci_cold_begin_reply(")==std::string::npos);
     assert(local.find("GetProvider(")==std::string::npos && local.find("ConfigurationRead")==std::string::npos);
     assert(local.find("PrepareForDMA(")==std::string::npos);
-    assert(local.find("ReadyProviderLock operation")<local.find("ready_cold_retire("));
-    assert(local.find("ready_cold_finish(")!=std::string::npos);
-    auto prepare=body(source,"static kern_return_t ready_cold_prepare(");
-    assert(prepare.find("ready_cold_disable_bus_master(")==std::string::npos);
+    assert(local.find("ProviderLock operation")<local.find("openpci_cold_retire("));
+    assert(local.find("openpci_cold_finish(")!=std::string::npos);
+    auto prepare=body(source,"static kern_return_t openpci_cold_prepare(");
+    assert(prepare.find("openpci_cold_disable_bus_master(")==std::string::npos);
     assert(prepare.find("ColdRemovalLedger prepared{};")!=std::string::npos);
-    assert(prepare.find("ready_recovery_reserve(")<prepare.find("state->coldPrepared = true"));
-    assert(prepare.find("state->coldPrepared = true")<prepare.find("ready_recovery_publish("));
+    assert(prepare.find("openpci_recovery_reserve(")<prepare.find("state->coldPrepared = true"));
+    assert(prepare.find("state->coldPrepared = true")<prepare.find("openpci_recovery_publish("));
     auto stop=body(source,"IMPL(VFIOUserPCIDriverUserClient, Stop)");
     assert(stop.find("state->coldPrepared || state->coldFrozen")!=std::string::npos);
     auto broker=read(root+"/driver/VFIOUserRecoveryBroker.cpp");
     assert(broker.find("GetProvider(")==std::string::npos && broker.find("PrepareForDMA(")==std::string::npos);
     assert(broker.find("ConfigurationRead")==std::string::npos && broker.find("ConfigurationWrite")==std::string::npos);
     assert(broker.find("IOPCIDevice")==std::string::npos && broker.find("CompleteDMA(")==std::string::npos);
-    assert(broker.find("ready_recovery_local_call(")!=std::string::npos);
+    assert(broker.find("openpci_recovery_local_call(")!=std::string::npos);
 }
 int main(int argc,char **argv) {
     escrow_before_publish_and_exact_retry();capability_owner_key_and_incarnation();

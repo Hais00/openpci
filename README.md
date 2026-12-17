@@ -1,77 +1,171 @@
 # OpenPCI
 
-OpenPCI is the macOS DriverKit extension for supported external PCIe devices.
-It manages exclusive device ownership, PCI configuration, BAR access, DMA and
-interrupts. ReadyVMM communicates with the extension through IOKit using the
-wire definitions in `include/extgpu/extgpu_driver_abi.h`. The client is built
-inside [Ready](https://github.com/Hais00/ready).
+OpenPCI is a macOS DriverKit extension (DEXT) that gives a user-space client
+exclusive, checked access to a GPU in an external PCIe enclosure. It provides
+the PCI transport: device ownership, configuration space, BARs, DMA,
+interrupts and reset. It contains no GPU driver. Initializing and programming
+the device is the job of the client application.
+
+The repository holds the extension, the installer app that embeds it, the
+public interface headers, the build tools and the driver policy tests.
+
+## Supported devices
+
+The extension matches by PCI class, not by vendor or device ID:
+
+| Function | Role |
+| --- | --- |
+| Display controller (class `0x03`) | The device a client claims |
+| HD Audio controller (class `0x0403`, function 1) | Companion of the display function, used only for a group release |
+| PCI-to-PCI bridge (class `0x0604`) | Link speed and ASPM setup of a GPU's integrated switch |
+
+Every function must be tunneled (Thunderbolt or USB4). Internal PCIe devices
+are refused.
+
+## Requirements
+
+- A Mac with Apple silicon and macOS 26.2 or later.
+- To build: full Xcode with the DriverKit SDK, Python 3, and at least 2 GiB of
+  free space at the build root.
+- To run the tests: CMake 3.24 or newer.
 
 ## Build
 
-Use full Xcode with the DriverKit SDK and Python 3.
+Compile without signing:
 
 ```sh
 python3 tools/build_driver.py --unsigned-build --build-root build/driver \
   --receipt build/driver/preflight.json
 ```
 
-This compiles the installer app and its embedded extension. Activation requires
-an appropriately signed app and extension, Apple entitlements, provisioning
-profiles and user approval. The driver validates the matching Ready signing
-identity for signed direct BAR operations.
+This builds `OpenPCI.app` and its embedded `org.openpci.driver.dext`. An
+unsigned product cannot be activated. The other modes are:
 
-## Development releases used by Ready
+| Option | Result |
+| --- | --- |
+| `--preflight` | Reports the toolchain, signing identities and profiles. Builds nothing. |
+| `--development-build` | Ad-hoc signed app and extension for a development Mac |
+| `--signed-build` | Signed with `--team-id`, `--identity`, `--app-profile` and `--driver-profile` |
+| `--driver-only` | Builds the extension without the installer app |
+| `--plan` | Prints the Xcode command and stops |
 
-Ready checks this repository’s Releases page for a published
-`OpenPCI-vMAJOR.MINOR.BUILD.zip` asset. Build the asset from a clean checkout of
-the corresponding tag with `tools/build_release.py`. The tag sets and verifies
-the same marketing version and build number in the installer and the DEXT.
+`--allow-any-userclient-variant` selects entitlements that let an application
+without a `userclient-access` entitlement for `org.openpci.driver` open the
+driver. `--trusted-client-team TEAMID` also admits clients signed for that
+Apple team that hold the hypervisor entitlement. The build tools never install
+or activate an extension and never change security settings.
+
+## Install
+
+Open `OpenPCI.app` from `/Applications` and choose **Install** or
+**Uninstall**. The same requests are available on the command line:
 
 ```sh
-python3 tools/build_release.py v1.30.92 --build-root /path/to/new/directory \
-  --trusted-client-team TEAMID
+/Applications/OpenPCI.app/Contents/MacOS/OpenPCI --activate-driver
+/Applications/OpenPCI.app/Contents/MacOS/OpenPCI --deactivate-driver
 ```
 
-Release builds use the third-party entitlement variant, so a client without a
-`userclient-access` entitlement can open the driver. `--trusted-client-team`
-admits clients signed with that Apple team's development profile and the
-hypervisor entitlement, such as Ready's in-process engine (a Windows-layout
-process whose profile grants cross-architecture support and so cannot carry
-`userclient-access`). Every such client still has to answer the direct-BAR
-challenge with Ready's signing key.
+Each command prints one JSON object per state change and exits with 0
+(completed), 1 (failed), 4 (restart required) or 5 (no result in 90 seconds,
+for example while waiting for approval). macOS decides whether the extension
+may load and asks the user to approve it.
 
-The ZIP contains the development-signed `OpenPCI.app`. Ready verifies the
-GitHub asset digest and requests activation only after the user accepts.
-Opening `OpenPCI.app` normally shows an English control panel with
-**Install** and **Uninstall**. Ready invokes the command-line activation
-entry point, so the control panel stays closed.
-Ready’s development installer is gated on SIP being disabled. macOS still
-controls whether the activation completes or requires approval.
+A production installation needs Apple's DriverKit entitlements, provisioning
+profiles and a matching signing identity. macOS loads an ad-hoc signed build
+only on a Mac set up for driver development, with System Integrity Protection
+disabled.
 
-## When the owner goes away
+## Client interface
 
-A client that ends while it still holds a function (its process died, or it
-closed the connection without a release) no longer leaves that function
-quarantined until the enclosure is power-cycled. While the PCI provider is
-alive, the driver ends the ownership itself, in the order every warm release
-uses: bus mastering off, interrupt sources drained, a function reset where the
-device advertises one, the function proven quiet, every DMA region retired,
-the claim closed. The generation changes and the next client can claim the
-function at once (capability bit 46, `EXTGPU_CAP_OWNER_LOSS_RELEASE`).
+A client uses IOKit: it matches the `VFIOUserPCIDriver` service, opens a user
+client and calls numbered selectors. The public headers are:
 
-The function is still quarantined when one of those steps cannot be proven,
-during a cold or surprise removal session, and when an explicit release was
-already under way. A device without a function reset is released quiet but not
-reset: its internal state is left to the next owner's driver.
+| Header | Contents |
+| --- | --- |
+| [`extgpu_driver_abi.h`](include/extgpu/extgpu_driver_abi.h) | Selectors, capability bits, memory types, limits |
+| [`private_mmio_window.h`](include/extgpu/private_mmio_window.h) | Shared request window for register access |
+| [`private_mmio_ring.h`](include/extgpu/private_mmio_ring.h) | Shared ring for register writes |
+| [`private_irq_mailbox.h`](include/extgpu/private_irq_mailbox.h) | Shared interrupt mailbox |
 
-## Driver contract tests
+A session normally goes through these steps:
 
-Use CMake 3.24 or newer.
+1. `QUERY_PROTOCOL` checks the ABI version and returns the device generation
+   and the capability bits. It comes before every other operation.
+2. `CLAIM` takes exclusive ownership of the function.
+3. The client maps BARs, registers DMA memory and sets up interrupts.
+4. A release selector ends the ownership. The generation changes and the
+   client must query again.
+
+Capability bits state which operations a build implements. They do not state
+that an operation was tested on a given GPU. A client should check the bit of
+every optional operation it uses.
+
+Group release, BAR restore, dynamic DMA and the shared register and interrupt
+pages require the `com.apple.security.hypervisor` entitlement. A client that
+maps BARs and later releases the function explicitly must also answer a
+one-time challenge, signed with the Ed25519 key whose public half is compiled
+into the driver.
+
+## Safety model
+
+- **One owner.** One connection at a time can claim a function. Every request
+  is checked against the owner and the current generation.
+- **Registers.** Register access through a selector is checked against the BAR
+  type, size and alignment. Configuration writes are limited to the Memory
+  Space and Bus Master command bits. The one exception is the mailbox
+  transaction that reads an NVIDIA GPU's identifier, for an authenticated owner.
+- **DMA.** Only memory that the owner registered or allocated is mapped for the
+  device, in up to 4096 regions and within a byte budget (512 MiB by default,
+  adjustable before the first DMA request).
+- **Release.** After the device was used, ownership ends only once bus
+  mastering is off, the interrupt sources are drained and every DMA region is
+  retired. The release methods cover a function reset, a group reset of the
+  display and audio functions, and a group release without a bus reset for GPUs
+  whose link does not survive one.
+- **Owner loss.** When the owner's process dies or closes its connection
+  without a release, the driver performs that sequence itself, and the next
+  client can claim the function.
+- **Quarantine.** If a step of the release cannot be proven, the function is
+  quarantined: it stays unavailable instead of being handed to another client
+  while it may still reach host memory. Power-cycle the enclosure to recover.
+
+## Limits
+
+- A BAR mapped into a client is accessed directly. The driver cannot check or
+  revoke individual accesses through that mapping.
+- The driver cannot detect a BAR resize or power transition made by the host
+  outside its own interface.
+- A GPU that does not advertise a function reset is released quiet but not
+  reset. Its internal state is left to the next client.
+- macOS keeps the old driver process after an upgrade until that process ends.
+  Ending it can drop a GPU off the bus until its enclosure is power-cycled.
+
+## Tests
+
+The tests exercise the driver's ownership, DMA, interrupt, recovery and shared
+memory policies on the CPU. They need no GPU and do not load the extension.
 
 ```sh
 cmake -S . -B build/tests
 cmake --build build/tests
 ctest --test-dir build/tests --output-on-failure
+python3 tests/driver_build_workflow.py
+python3 tools/generate_driver_configuration.py --check
+```
+
+## Releases
+
+Development builds are published as pre-releases on the
+[Releases page](https://github.com/Hais00/openpci/releases). Each has one
+asset named `OpenPCI-vMAJOR.MINOR.BUILD.zip` containing `OpenPCI.app`, with the
+same version in the app and the extension. The asset is ad-hoc signed and built
+with `--allow-any-userclient-variant`.
+
+To build one, check out its tag without local changes and run:
+
+```sh
+python3 tools/build_release.py vMAJOR.MINOR.BUILD --build-root /path/to/new/directory \
+  --trusted-client-team TEAMID
 ```
 
 ## License

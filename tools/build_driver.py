@@ -62,7 +62,7 @@ def main():
     mode.add_argument('--development-build', action='store_true',
                       help='Ad-hoc local prototype build only; never activates or changes security settings')
     parser.add_argument('--driver-only', action='store_true',
-                        help='Build only the isolated DEXT scheme, without the installer or any QEMU target')
+                        help='Build only the isolated DEXT scheme, without the installer app')
     parser.add_argument('--plan', action='store_true', help='Print the build command without invoking Xcode')
     parser.add_argument('--build-root', type=Path)
     parser.add_argument('--release-tag', help='Set the app and DEXT versions from vMAJOR.MINOR.BUILD')
@@ -113,7 +113,7 @@ def main():
     build_root = args.build_root.resolve()
     build_root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(build_root).free < MIN_FREE:
-        raise SystemExit('Build blocked: less than2GiB free at selected build root.')
+        raise SystemExit('Build blocked: less than 2 GiB free at selected build root.')
     command = ['xcodebuild', '-project', str(ROOT / 'OpenPCI.xcodeproj'),
                '-scheme', 'OpenPCIDriver' if args.driver_only else 'OpenPCI',
                '-configuration', 'Debug', '-jobs', '1',
@@ -123,7 +123,7 @@ def main():
         major, minor, build = release.groups()
         command += [f'MARKETING_VERSION={major}.{minor}', f'CURRENT_PROJECT_VERSION={build}']
     if args.allow_any_userclient_variant:
-        command += ['READY_DRIVER_ENTITLEMENTS=driver/VFIOUserPCIDriver.third-party.entitlements']
+        command += ['OPENPCI_DRIVER_ENTITLEMENTS=driver/VFIOUserPCIDriver.third-party.entitlements']
     if args.trusted_client_team:
         if not re.fullmatch(r'[A-Z0-9]{10}', args.trusted_client_team):
             parser.error('--trusted-client-team must be a 10-character Apple team ID')
@@ -131,8 +131,8 @@ def main():
     if args.unsigned_build or args.development_build:
         command += ['CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO']
     else:
-        command += ['READY_TEAM_ID=' + args.team_id, 'READY_SIGNING_IDENTITY=' + args.identity,
-                    'READY_APP_PROFILE=' + args.app_profile, 'READY_DRIVER_PROFILE=' + args.driver_profile]
+        command += ['OPENPCI_TEAM_ID=' + args.team_id, 'OPENPCI_SIGNING_IDENTITY=' + args.identity,
+                    'OPENPCI_APP_PROFILE=' + args.app_profile, 'OPENPCI_DRIVER_PROFILE=' + args.driver_profile]
     report['buildCommand'] = command
     report['scope'] = 'Explicit build only. No install, activation, security-policy changes or SDK downloads.'
     args.receipt.write_text(json.dumps(report, indent=2) + '\n')

@@ -60,13 +60,13 @@ void closeOwner(VFIOUserRecoveryUserClient *owner) {
 }
 }
 
-kern_return_t ready_recovery_endpoint(uint64_t *out) {
+kern_return_t openpci_recovery_endpoint(uint64_t *out) {
     if(!out || !tableLock()) return kIOReturnNotReady;
     TableLock lock;
     if(!brokerReady || !activeBroker || !brokerID) return kIOReturnNotReady;
     *out=brokerID;return kIOReturnSuccess;
 }
-kern_return_t ready_recovery_reserve(VFIOUserPCIDriverUserClient *original,const uint64_t words[5],
+kern_return_t openpci_recovery_reserve(VFIOUserPCIDriverUserClient *original,const uint64_t words[5],
     const uint64_t cap[2],uint32_t count,uint64_t *out) {
     if(!original || !out || !tableLock()) return kIOReturnNotReady;
     TableLock lock;
@@ -75,11 +75,11 @@ kern_return_t ready_recovery_reserve(VFIOUserPCIDriverUserClient *original,const
     if(ret==extgpu_driver::RecoveryBrokerResult::success) *out=brokerID;
     return result(ret);
 }
-void ready_recovery_publish(VFIOUserPCIDriverUserClient *original) {
+void openpci_recovery_publish(VFIOUserPCIDriverUserClient *original) {
     TableLock lock;
     if(auto *entry=registry.find(reinterpret_cast<uintptr_t>(original))) entry->published=true;
 }
-kern_return_t ready_recovery_prepared_reply(VFIOUserPCIDriverUserClient *original,const uint64_t words[5],
+kern_return_t openpci_recovery_prepared_reply(VFIOUserPCIDriverUserClient *original,const uint64_t words[5],
     const uint64_t cap[2],uint64_t *out) {
     if(!tableLock() || !out) return kIOReturnNotReady;
     TableLock lock;
@@ -89,7 +89,7 @@ kern_return_t ready_recovery_prepared_reply(VFIOUserPCIDriverUserClient *origina
        !extgpu_driver::RecoveryBrokerRegistry::secret(*entry,cap)) return kIOReturnNotPermitted;
     *out=entry->brokerID;return kIOReturnSuccess;
 }
-bool ready_recovery_is_bound(VFIOUserPCIDriverUserClient *original,const uint64_t words[5]) {
+bool openpci_recovery_is_bound(VFIOUserPCIDriverUserClient *original,const uint64_t words[5]) {
     if(!tableLock()) return false;
     TableLock lock;auto *entry=registry.find(reinterpret_cast<uintptr_t>(original));
     return brokerReady && entry && entry->published && entry->owner && !entry->disconnected &&
@@ -132,7 +132,7 @@ kern_return_t IMPL(VFIOUserRecoveryBroker, Stop) {
 }
 kern_return_t IMPL(VFIOUserRecoveryBroker, NewUserClient) {
     if(type!=0 || !ivars) return kIOReturnUnsupported;
-    uint64_t identity=0;if(ready_recovery_endpoint(&identity)!=kIOReturnSuccess) return kIOReturnNotReady;
+    uint64_t identity=0;if(openpci_recovery_endpoint(&identity)!=kIOReturnSuccess) return kIOReturnNotReady;
     IOService *service=nullptr;
     kern_return_t ret=Create(this,"RecoveryUserClientProperties",&service);
     if(ret!=kIOReturnSuccess) return ret;
@@ -216,7 +216,7 @@ kern_return_t VFIOUserRecoveryUserClient::ExternalMethod(uint64_t selector,IOUse
     { TableLock lock;lease=registry.acquire(reinterpret_cast<uintptr_t>(this),ivars->brokerID,key(a->scalarInput),retainOriginal); }
     if(lease.result!=extgpu_driver::RecoveryBrokerResult::success) return result(lease.result);
     /* No registry lock held across original operationLock or CompleteDMA. */
-    kern_return_t ret=ready_recovery_local_call(reinterpret_cast<VFIOUserPCIDriverUserClient *>(lease.original),
+    kern_return_t ret=openpci_recovery_local_call(reinterpret_cast<VFIOUserPCIDriverUserClient *>(lease.original),
         selector,a->scalarInput,inputs,a->scalarOutput,&outputs);
     extgpu_driver::RecoveryBrokerDrop drop;
     const bool closed=ret==kIOReturnSuccess &&

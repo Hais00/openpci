@@ -100,15 +100,15 @@ public:
 #ifndef EXTGPU_RECOVERY_BROKER_CPU_ONLY
 #include <DriverKit/IOTypes.h>
 class VFIOUserPCIDriverUserClient;
-kern_return_t ready_recovery_endpoint(uint64_t *brokerID);
-kern_return_t ready_recovery_reserve(VFIOUserPCIDriverUserClient *, const uint64_t key[5],
-                                    const uint64_t cap[2], uint32_t count, uint64_t *brokerID);
-void ready_recovery_publish(VFIOUserPCIDriverUserClient *);
-kern_return_t ready_recovery_prepared_reply(VFIOUserPCIDriverUserClient *, const uint64_t key[5],
-                                           const uint64_t cap[2], uint64_t *brokerID);
-bool ready_recovery_is_bound(VFIOUserPCIDriverUserClient *, const uint64_t key[5]);
+kern_return_t openpci_recovery_endpoint(uint64_t *brokerID);
+kern_return_t openpci_recovery_reserve(VFIOUserPCIDriverUserClient *, const uint64_t key[5],
+                                      const uint64_t cap[2], uint32_t count, uint64_t *brokerID);
+void openpci_recovery_publish(VFIOUserPCIDriverUserClient *);
+kern_return_t openpci_recovery_prepared_reply(VFIOUserPCIDriverUserClient *, const uint64_t key[5],
+                                             const uint64_t cap[2], uint64_t *brokerID);
+bool openpci_recovery_is_bound(VFIOUserPCIDriverUserClient *, const uint64_t key[5]);
 /* Defined beside the original DMA ledger. Takes original operationLock, never
  * GetProvider/ordinary ExternalMethod, PCI/config, BME retry or PrepareForDMA. */
-kern_return_t ready_recovery_local_call(VFIOUserPCIDriverUserClient *, uint64_t selector,
+kern_return_t openpci_recovery_local_call(VFIOUserPCIDriverUserClient *, uint64_t selector,
     const uint64_t *input, uint32_t inputCount, uint64_t *output, uint32_t *outputCount);
 #endif

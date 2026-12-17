@@ -17,7 +17,7 @@ def main():
     parser.add_argument('tag')
     parser.add_argument('--build-root', required=True, type=Path)
     parser.add_argument('--trusted-client-team',
-                        help='Apple team ID of the development-signed clients (Ready) allowed to open the driver')
+                        help='Apple team ID whose development-signed clients may open the driver')
     args = parser.parse_args()
     version = re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.([1-9][0-9]*)', args.tag)
     if version is None:
