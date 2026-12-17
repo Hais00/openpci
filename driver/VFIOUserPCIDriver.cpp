@@ -3220,7 +3220,8 @@ VFIOUserPCIDriverUserClient::ExternalMethod(uint64_t selector,
     ProviderLock operation(&ivars->operationLock);
     // Serialize a terminal transition with all subordinate operations,
     // including before an attempted reset that can fail part way through.
-    if (ivars->claimed && extgpu_driver::render_barrier(selector))
+    if (extgpu_driver::render_barrier_due(selector, ivars->claimed,
+                                          ivars->coldStopped || ivars->surpriseStopped))
         openpci_stop_renderers(this, GetProvider());
     if (selector != EXTGPU_SELECTOR_MMIO_READ && selector != EXTGPU_SELECTOR_MMIO_WRITE &&
         selector != EXTGPU_SELECTOR_MMIO_WINDOW && selector != EXTGPU_SELECTOR_BAR_WORDS &&

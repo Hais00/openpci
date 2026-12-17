@@ -41,6 +41,13 @@ inline bool render_barrier(uint64_t selector)
     }
 }
 
+// Stop has already retired every renderer. A recovery session keeps its
+// claim after Stop and must not look up the stopped provider again.
+inline bool render_barrier_due(uint64_t selector, bool claimed, bool stopped)
+{
+    return claimed && !stopped && render_barrier(selector);
+}
+
 // Only scalar calls are accepted. Require exact lengths before reading a
 // single word or changing any state, including on an idempotent retry.
 inline bool render_shape(uint64_t selector, uint32_t input, uint32_t output)

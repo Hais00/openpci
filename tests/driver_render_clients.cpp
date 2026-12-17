@@ -42,6 +42,10 @@ void shapes()
         CHECK(render_barrier(op));
     CHECK(render_barrier(0x7e11));
     CHECK(!render_barrier(EXTGPU_SELECTOR_RENDER_SIGNAL) && !render_barrier(EXTGPU_SELECTOR_MMIO_READ));
+    CHECK(render_barrier_due(EXTGPU_SELECTOR_COLD_BEGIN, true, false));
+    CHECK(!render_barrier_due(EXTGPU_SELECTOR_COLD_BEGIN, true, true));
+    CHECK(!render_barrier_due(EXTGPU_SELECTOR_COLD_BEGIN, false, false));
+    CHECK(!render_barrier_due(EXTGPU_SELECTOR_MMIO_WRITE, true, false));
 }
 
 void bounds()
